@@ -1,6 +1,6 @@
 ---
-title: "Flu ED data revisions and FluSight forecasts"
-subtitle: "How much the ED-visit numbers change after release in 2025–26, and whether it matters for forecasts"
+title: "FluSight ED-visit forecasts, 2025–26"
+subtitle: "Data revisions, ED vs admission forecasts, and converting admission forecasts to ED"
 date: "`r format(Sys.Date(), '%B %d, %Y')`"
 output:
   html_document:
@@ -14,451 +14,70 @@ output:
 ---
 
 ```{r setup, include=FALSE}
+knitr::opts_knit$set(root.dir = normalizePath("."))  # section files run from the project root
 knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE, fig.align = "center", out.width = "100%")
+invisible(Sys.setlocale("LC_ALL", "en_US.UTF-8"))
 suppressPackageStartupMessages({library(tidyverse); library(knitr)})
-r <- readRDS("data/results.rds")
-f1 <- \(x, d = 1) formatC(x, format = "f", digits = d)
-pct <- \(x, d = 0) paste0(f1(x, d), "%")
-ci <- \(row, d = 2) paste0(f1(row$estimate, d), " (95% CI ", f1(row$conf.low, d), " to ", f1(row$conf.high, d), ")")
-elas <- \(b) (1.1^b - 1) * 100  # % change in WIS per 10% larger revision
-ut <- r$update_type_share
-upct <- \(t) ut$pct[ut$update_type == t]
-sb <- r$stab_share
-bb <- r$bias_by_bin
-nb <- \(i) bb$med_err[i]
-st <- r$state_summ
-
-# worked example: Vermont, week ending 10 Jan 2026
-rv <- read_csv("data/ed_revisions.csv", show_col_types = FALSE, col_types = cols(location = "c"))
-vt <- rv |> filter(abbreviation == "VT", target_end_date == as.Date("2026-01-10")) |> arrange(report_week)
-vt_first <- 100 * vt$reported_value[1]; vt_final <- 100 * vt$final_value[1]
-
-# revisions, activity and WIS by activity level (main analysis data)
-aw <- read_csv("data/analysis_wis_revision.csv", show_col_types = FALSE)
-terc <- aw |>
-  mutate(level = ntile(final_value, 3)) |>
-  group_by(level) |>
-  summarize(lvl = median(final_value) * 100, absrev = median(abs_diff) * 100,
-            relrev = median(abs(rel_diff[final_value > 0])) * 100, wis = median(wis) * 100, .groups = "drop") |>
-  mutate(level = c("Low", "Medium", "High"))
+# numbers for the key findings (each section loads its own results again)
+kR <- readRDS("data/revisions_results.rds")
+kX <- readRDS("data/cross_target_results.rds")
+kC <- readRDS("data/conversion_results.rds")
+k_pct <- \(x, d = 0) paste0(formatC(x, format = "f", digits = d), "%")
+k_geo <- kC$penalty |> filter(model != "FluSight-baseline") |> pull(penalty) |> log() |> mean() |> exp()
+k_conv <- kC$all_rwis |> filter(group == "Converted (admissions only)")
+k_ens <- kC$ens$est[kC$ens$model == "Add converted models to the ED ensemble"]
 ```
 
-<style>
-.keybox {background:#f4f8fb; border-left:4px solid #097aa2; padding:12px 18px; margin:14px 0;}
-.answer {background:#f3f9f4; border-left:4px solid #2e8b57; padding:10px 16px; margin:14px 0;}
-.caveat {background:#fff7ec; border-left:4px solid #ff7f23; padding:10px 16px; margin:14px 0;}
-.howto {color:#555; font-style:italic;}
-</style>
-
-## The short version
-
-<div class="keybox">
-CDC's emergency-department (ED) flu numbers, the target for FluSight's ED forecasts, often go **up** in the weeks after they are first published, as late records arrive. We asked how big those changes are and whether they make forecasts worse.
-
-1. **Most numbers change a little, almost always upward.** `r pct(r$any_change_pct)` of first-published values were later changed, but the typical change was only about `r pct(r$abs_diff_summary$median_rel, 0)` of the value. Changes were almost never downward.
-2. **The changes are over quickly.** About 9 in 10 values were within 5% of their final number by the second week after release.
-3. **A few states are much worse than others.** In Maine, Vermont, South Dakota and Montana, the first number was typically 10–13% too low. Wyoming published **zeros** from mid-November to early January, including its peak; those weeks were later filled in.
-4. **Revisions only slightly worsen forecast scores, and most models handle them about equally well.** A simple comparison suggests forecasts are much worse when revisions are big, but that's mostly because big revisions and big forecast errors both happen at the flu peak. Comparing weeks with the same amount of flu, most models are hurt by revisions about as much as the FluSight baseline, which is only slightly. CU-ensemble, NEU-FluBcast and UGA-Copycat are hurt somewhat more, and UGA-INFLAenza somewhat less.
-5. **But revisions do push forecasts too low.** When the latest number was later revised up a lot, forecasts started from a value that was too low and stayed too low.
-6. **No model corrected for this, though a simple fix exists.** Multiplying each state's newest number by that state's usual upward revision would have halved the error in the starting value.
-</div>
-
-The rest of the report walks through each of these points. Methods are in the [Technical details](#technical-details) section, and the exact recreation of the Paraguay analysis is in Appendix A3.
-
-## Background: what is a data revision?
-
-Each Wednesday, CDC publishes the percent of ED visits due to flu for the week that just ended, for every state. But not every hospital's records have arrived by then, so the number is incomplete. In later weeks, CDC republishes that same week with more complete data. **A revision is the difference between the first published number and the final one.**
-
-Here is a real example. For Vermont, the week ending 10 January 2026 was first published at `r f1(vt_first, 2)`% of ED visits. It ended up at `r f1(vt_final, 2)`%:
-
-```{r}
-vt |> slice_head(n = 4) |>
-  transmute(`Published on` = format(as_of, "%b %d, %Y"),
-            `Weeks since first release` = report_week - 1,
-            `Value published (% of ED visits)` = f1(100 * reported_value, 2)) |>
-  kable(caption = "Table 1. How one week of Vermont data changed as it was republished.")
+```{css, echo=FALSE}
+.answer { background: #f3f9f4; border-left: 4px solid #2e8b57; padding: 10px 16px; margin: 14px 0; }
+.answer p:last-child { margin-bottom: 0; }
+.howto { color: #555; font-style: italic; }
+details { margin: 10px 0 18px; }
+details > summary { cursor: pointer; color: #2a78d6; font-weight: 600; }
 ```
 
-A forecaster on 14 January saw `r f1(vt_first, 2)`%, which was about `r f1(100 * (vt_final - vt_first) / vt_final, 0)`% below the true value. Any forecast built on that number started too low.
+This report covers three linked analyses of FluSight's 2025–26 influenza forecasts, focusing on the emergency-department (ED) visit target (NSSP) and its relationship to the hospital-admission target (NHSN).
 
-**Terms used in this report**
+1. **[Data revisions](#part-1-data-revisions):** how much the published numbers change after release, for both targets, and how that affects forecasts.
+2. **[ED vs admission forecasts](#part-2-ed-vs-admission-forecasts):** how the two data streams relate, and whether models that forecast both targets are equally good at each.
+3. **[Converting admission forecasts to ED](#part-3-converting-admission-forecasts-to-ed):** a simple method to turn admission forecasts into ED forecasts, and how well it works.
 
-* **First report**: the value as first published, which is what forecasters see when they make that week's forecast.
-* **Final value**: the value in the most recent release we have (7 October 2026).
-* **Revision**: final value minus first report. We usually express it as a percent of the final value. For Vermont above, that's (`r f1(vt_final, 2)` − `r f1(vt_first, 2)`) ÷ `r f1(vt_final, 2)` ≈ `r f1(100 * (vt_final - vt_first) / vt_final, 0)`%.
-* **Backfill**: the number was revised **up** by at least 5%. **Backdrain**: revised **down** by at least 5%. Anything smaller is **none or minor**. These are the definitions used in our Paraguay paper.
-* **WIS (weighted interval score)**: the standard FluSight score for a probabilistic forecast. Lower is better. It works like an average distance between the forecast and what happened, and it is measured in the same units as the data.
-* **Horizon**: how far ahead a forecast is. Horizon 0 is the current week, 1 is next week, and so on. Horizon −1 is a "nowcast" of the week that was just first reported.
-
-## 1. How much do the numbers change?
+**A few terms used throughout.** *WIS* (weighted interval score) is FluSight's standard measure of forecast error: lower is better, and it accounts for both the center and the width of a forecast. *Relative WIS* divides a model's WIS by the FluSight baseline's (a simple forecast that repeats the latest value): below 1 means the model beat the baseline. *Horizon* is how many weeks ahead a forecast is (0 = the current week).
 
 <div class="answer">
-**Short answer:** Usually a little, and almost always upward. Most of the change happens in the first week after release.
+**Key findings**
+
+* **Admission data are revised much more than ED data.** A typical first report was `r k_pct(kR$hosp$abs_diff_summary$median_rel, 1)` below its final value for admissions and `r k_pct(kR$ed$abs_diff_summary$median_rel, 1)` for ED, and a few states account for most of the large revisions (Part 1).
+* **Revisions pass straight into forecasts.** When the latest week of admissions was later revised up by more than 30%, forecasts were typically `r k_pct(abs(kR$hosp$bias_by_bin$med_err[5]))` too low.
+* **ED visits and admissions move almost together, with ED slightly ahead.** Admissions peaked one week after ED in `r sum(kX$peak_timing$peak_diff == 1)` of `r nrow(kX$peak_timing)` jurisdictions and in the same week in `r sum(kX$peak_timing$peak_diff == 0)` (Part 2).
+* **Models that forecast admissions well also forecast ED well** (Kendall's τ = `r formatC(kX$tau, format = "f", digits = 2)` between the two rankings). LosAlamos-ThinMint is the main exception: it is relatively better at ED.
+* **Converting admission forecasts to ED costs a typical team about `r k_pct(100 * (k_geo - 1))` in accuracy, but keeps the order of teams** (Part 3). After conversion, `r sum(k_conv$rwis < 1)` of `r nrow(k_conv)` admission-only models beat the ED baseline, so conversion can identify teams to invite to the ED target.
+* **Converted forecasts should not be added to the ED ensemble.** Every way of adding them made it less accurate; adding them as members made it `r k_pct(100 * (k_ens - 1))` worse.
 </div>
 
-* `r pct(r$any_change_pct)` of first reports were changed later.
-* The typical (median) change was `r pct(r$abs_diff_summary$median_rel, 1)` of the final value. One in ten changes was larger than 10%.
-* Using the 5% cut-off: `r pct(upct("backfill"))` of state-weeks were **backfill**, `r pct(upct("none or minor"))` were **none or minor**, and only `r pct(upct("backdrain"), 1)` were **backdrain**. In Paraguay, downward revisions were common. Here they almost never happen.
-* `r pct(sb$pct[1])` of first reports were already within 5% of their final value. That rose to `r pct(r$stab_2wk_pct)` one week later and `r pct(r$stab_3wk_pct)` two weeks later.
-* The national US number barely changes (`r pct(r$update_type_us$pct[r$update_type_us$update_type == "none or minor"])` of weeks none or minor). The problems are in individual states.
+# Part 1. Data revisions {#part-1-data-revisions}
 
-```{r fig-ab, fig.cap="**Figure 1. Three examples: the US, Vermont and Alabama.** Bottom row: each week's first report (hollow circle) and final value (filled circle). The colored bar between them is the revision; orange means the number went up. Top row: how far each week still was from its final value at its 1st, 2nd and 3rd publication. Darker orange means further below final."}
-include_graphics("figs/fig-ab-examples.png")
+```{r child = "sections/revisions.Rmd"}
 ```
 
-<p class="howto">How to read Figure 1: in Vermont, the hollow circles sit well below the filled ones through the winter, so its first reports were consistently too low. In the top row, the color is almost gone by the 2nd publication, so the fix arrived within a week.</p>
+# Part 2. ED vs admission forecasts {#part-2-ed-vs-admission-forecasts}
 
-## 2. Which states are affected?
-
-<div class="answer">
-**Short answer:** Revisions depend strongly on the state. A small group of states is almost always revised up, and many states are almost never revised. State size doesn't explain the difference.
-</div>
-
-```{r fig-heat, fig.height=9, fig.cap="**Figure 2. How far each state's first report was from its final value, by week.** Each row is a state and each column is a week. Gray = within 5% of final. Oranges = first report was too low, darker meaning a bigger shortfall; purples = too high. Black = the first report was 0 and was later filled in (reporting gaps in Wyoming and DC). States are sorted from most to least revised. The blank column is a week whose first report is missing from the FluSight archive."}
-include_graphics("figs/fig-heatmap.png")
+```{r child = "sections/cross-target.Rmd"}
 ```
 
-* **Heavily revised states:** In Maine, Vermont, South Dakota, Montana, Massachusetts, Alabama, Illinois and Tennessee, at least two-thirds of first reports were revised up by 5% or more.
-* **States that were barely revised:** Delaware, Georgia and Oklahoma were essentially never revised.
-* **Size doesn't matter much.** Large and small states appear at both ends of the list (correlation with population: ρ = `r f1(r$cor_pop$estimate, 2)`). This most likely reflects how quickly each state's hospitals send in their data.
-* **Missing data published as zeros.** Wyoming's first report was 0% in all `r nrow(r$wy)` available weeks from `r format(min(r$wy$target_end_date), "%B %d")` to `r format(max(r$wy$target_end_date), "%B %d")`, including its flu peak. Those weeks were later filled in at up to `r f1(100*max(r$wy$final_value), 1)`%. DC had `r r$zero_first_reports$n[r$zero_first_reports$abbreviation == "DC"]` similar weeks. These look like reporting gaps rather than ordinary revisions.
+# Part 3. Converting admission forecasts to ED {#part-3-converting-admission-forecasts-to-ed}
 
-```{r}
-st |>
-  slice_head(n = 10) |>
-  transmute(State = location_name,
-            `Typical revision (% of final)` = f1(median_rel, 1),
-            `% of weeks revised up ≥5%` = f1(pct_backfill, 0),
-            `% of weeks revised down ≥5%` = f1(pct_backdrain, 0)) |>
-  kable(caption = "Table 2. The 10 jurisdictions with the largest typical revisions. All states are listed in the appendix.")
+```{r child = "sections/conversion.Rmd"}
 ```
 
-Figures showing every state's season are in the appendix (Figures A1 and A2).
-
-## 3. Which models are hurt most by revisions?
-
-<div class="answer">
-**Short answer:** Revisions make forecast scores only slightly worse, and most models are affected about as much as the FluSight baseline. CU-ensemble, NEU-FluBcast and UGA-Copycat are hurt somewhat more, and UGA-INFLAenza somewhat less. A simpler comparison (the one used in our Paraguay paper) suggests much bigger differences, but those mostly reflect how models perform at the flu peak, not how they handle revisions.
-</div>
-
-### The idea: every model faces the same revisions
-
-In a given state and week, every model starts from the same first report. If that number is 20% too low, it is 20% too low for everyone. That makes a fair comparison possible. For each model we draw a line relating its forecast score (WIS) to the size of the revision in the latest week of data. The **slope** of that line measures how sensitive the model is to revisions:
-
-* a slope of **0** means the model's score doesn't depend on how big the revision was;
-* a **steeper** slope means the model's score gets worse faster as revisions grow.
-
-Because all models face identical revisions, a model with a flatter slope than another is handling revisions better. That holds **as long as nothing else that differs between models is driving the slopes**. Here, something else is: the amount of flu.
-
-### The catch: flu activity drives both revisions and forecast errors
-
-The ED target is a *percent* of visits. When flu is at 6% of visits, a 10% revision is a change of 0.6 percentage points. When flu is at 0.5%, the same 10% revision is only 0.05 points. Forecast scores also grow with the flu level, because being off by 10% at the peak is a much bigger miss than being off by 10% in the off-season. Splitting the forecast weeks into thirds by how much flu there was shows this:
-
-```{r}
-terc |>
-  transmute(`Flu activity` = level,
-            `Typical flu level (% of ED visits)` = f1(lvl, 2),
-            `Typical revision (percentage points)` = f1(absrev, 2),
-            `Typical revision (% of value)` = paste0(f1(relrev, 1), "%"),
-            `Typical forecast WIS (percentage points)` = f1(wis, 2)) |>
-  kable(caption = "Table 3. Revisions and forecast errors both grow with flu activity. Relative to the flu level, revisions stay about the same size.")
-```
-
-From low to high activity, the revision in percentage points grows about `r f1(terc$absrev[3] / terc$absrev[1], 0)`-fold and the WIS about `r f1(terc$wis[3] / terc$wis[1], 0)`-fold, while the revision as a share of the value barely changes. So a model's raw slope mixes two things:
-
-1. how much the model is hurt by revisions, which is what we want to measure; and
-2. how much the model's error grows when there is more flu, which we don't.
-
-The second part differs between models, so it does **not** cancel out when we compare their slopes.
-
-**A sign the raw slopes are misleading.** The FluSight baseline simply repeats the latest first report. It does nothing to correct for revisions, so it should be among the models *most* hurt by them. When forecasting the revised week itself, it is: its slope there is the steepest of any model (Appendix A3). Yet over the forecast horizons 0–3 it has the *flattest* raw slope of all (`r f1(r$slope_table$naive[1], 2)`, compared with `r f1(min(r$slope_table$naive[-1]), 2)`–`r f1(max(r$slope_table$naive[-1]), 2)` for the other models). The raw slopes are mostly picking up that the baseline's error grows less at the flu peak than other models' errors do. That is a real difference between models, but it isn't about revisions.
-
-### The fair comparison: weeks with the same amount of flu
-
-To separate the two, we add the flu level of the revised week to each model's line. Each model then gets two slopes: one for flu level, and one for the revision. The revision slope now answers a narrower question: **among weeks with the same amount of flu, does this model do worse when the first report happened to be less complete?** For example, compare two Vermont weeks, both near 4% of ED visits, one first reported 25% too low and the other 10% too low. As before, we subtract the baseline's slope from each model's slope. Both models are scored on the same state-weeks, so the difference reflects how differently they respond to the same revisions.
-
-```{r fig-cmp, fig.height=4.6, fig.cap="**Figure 3. How much more (or less) each model is hurt by revisions than the FluSight baseline.** Each row is a model, and the vertical line at 0 is the baseline. Points to the right mean the model is hurt more by revisions than the baseline; points to the left mean it is hurt less. Gray: the raw comparison (Paraguay method), which also picks up differences in how models perform at the flu peak. Blue: the fair comparison, between weeks with the same amount of flu. Lines are 95% confidence intervals; a line that crosses 0 means the model can't be distinguished from the baseline."}
-cmp_long <- bind_rows(
-  r$slopes_vs_base_cl |> mutate(type = "Raw comparison (Paraguay method)"),
-  r$slopes_level_vs_base |> mutate(type = "Fair comparison (same flu activity)")
-) |>
-  mutate(mod_name = str_remove(term, " - Baseline"),
-         type = factor(type, c("Raw comparison (Paraguay method)", "Fair comparison (same flu activity)")))
-mod_ord <- r$slopes_level_vs_base |> mutate(mod_name = str_remove(term, " - Baseline")) |> arrange(estimate) |> pull(mod_name)
-cmp_long |>
-  mutate(mod_name = factor(mod_name, mod_ord)) |>
-  ggplot(aes(estimate, mod_name, color = type)) +
-  geom_vline(xintercept = 0, color = "grey30") +
-  geom_pointrange(aes(xmin = conf.low, xmax = conf.high), position = position_dodge(width = 0.55), size = 0.35) +
-  scale_color_manual(values = c("grey65", "#097aa2"), guide = guide_legend(reverse = FALSE)) +
-  annotate("text", x = -0.02, y = length(mod_ord) + 0.75, label = "Hurt less than baseline", hjust = 1, size = 3.3, color = "grey30") +
-  annotate("text", x = 0.02, y = length(mod_ord) + 0.75, label = "Hurt more than baseline", hjust = 0, size = 3.3, color = "grey30") +
-  scale_y_discrete(expand = expansion(add = c(0.6, 1.2))) +
-  coord_cartesian(clip = "off") +
-  labs(x = "Difference in slope from the FluSight baseline", y = NULL, color = NULL) +
-  theme_minimal(base_size = 12) +
-  theme(legend.position = "top", panel.grid.minor = element_blank(), panel.grid.major.y = element_blank())
-```
-
-```{r}
-r$slope_table |>
-  select(mod_name, level_adj, level_lo, level_hi) |>
-  left_join(r$slopes_level_vs_base |> mutate(mod_name = str_remove(term, " - Baseline")) |>
-              select(mod_name, d = estimate, dlo = conf.low, dhi = conf.high), by = "mod_name") |>
-  arrange(!is.na(d), desc(d)) |>
-  mutate(verdict = case_when(is.na(d) ~ "Reference",
-                             dlo > 0 ~ "Hurt more than baseline",
-                             dhi < 0 ~ "Hurt less than baseline",
-                             TRUE ~ "About the same as baseline")) |>
-  transmute(Model = mod_name,
-            `Slope (95% CI)` = paste0(f1(level_adj, 2), " (", f1(level_lo, 2), " to ", f1(level_hi, 2), ")"),
-            `WIS change if the revision doubles` = paste0(ifelse(2^level_adj >= 1, "+", ""), f1(100 * (2^level_adj - 1), 0), "%"),
-            `Difference from baseline (95% CI)` = ifelse(is.na(d), "—", paste0(ifelse(d >= 0, "+", ""), f1(d, 2), " (", f1(dlo, 2), " to ", f1(dhi, 2), ")")),
-            `Verdict` = verdict) |>
-  kable(caption = "Table 4. Sensitivity of each model to revisions, comparing weeks with the same amount of flu. The baseline is the reference; other models are sorted from most to least affected compared with it. 'WIS change if the revision doubles' is the change in the model's score when the latest week's revision is twice as large but flu activity is the same.")
-```
-
-**What this shows**
-
-* **Revisions barely affect the baseline once flu activity is accounted for.** Its slope is about 0 (`r f1(r$slope_table$level_adj[1], 2)`). Across all models together, the slope is `r ci(r$slopes_level_overall)`, so revisions have little effect on overall scores. Question 4 explains why, even though they do push forecasts too low.
-* **Most models handle revisions about as well as the baseline.** The ensemble, CMU-TimeSeries, both LANL models, NAU-vulPES and MOBS-EpyStrain can't be distinguished from it.
-* **CU-ensemble and NEU-FluBcast are hurt the most.** For the same amount of flu, doubling the revision goes with about 18% (CU) and 15% (NEU) worse WIS. UGA-Copycat is hurt a little more than the baseline (+7%).
-* **UGA-INFLAenza is hurt a little less than the baseline.** Its own slope is slightly below zero (`r f1(r$slope_table$level_adj[r$slope_table$mod_name == "UGA-INFLAenza"], 2)`), but this analysis can't tell us why.
-* **The large raw differences mostly disappear.** In the raw comparison, NEU-FluBcast's slope was `r f1(r$slope_table$naive[r$slope_table$mod_name == "NEU-FluBcast"] - r$slope_table$naive[1], 2)` steeper than the baseline's. In the fair comparison it is `r f1(r$slopes_level_vs_base$estimate[r$slopes_level_vs_base$term == "NEU-FluBcast - Baseline"], 2)` steeper.
-
-<div class="caveat">
-**How much weight to put on this.**
-
-* **There's less information to work with.** Within a state, revision size and flu level move together closely (correlation `r f1(r$cor_within, 2)`). The fair comparison relies only on weeks where the revision was unusually large or small *for that flu level*, so its confidence intervals are wider and small differences between models can't be detected.
-* **Flu level is measured with the final value of the revised week.** That is the right choice for asking whether the revision itself matters, but it isn't information a forecaster had in real time.
-* **These are associations.** A steeper model could be reacting to something else that tends to happen alongside large revisions, such as week-to-week reporting noise in the same states.
-* **This probably applies to the Paraguay paper too.** That analysis also measured revisions in absolute units (SARI cases), which grow with incidence just like forecast errors do. Adding a measure of activity level would be a worthwhile check before publication.
-</div>
-
-## 4. So do revisions matter at all?
-
-<div class="answer">
-**Short answer:** Yes, but in a different way. Because revisions are almost always upward, a forecast that starts from a too-low first report tends to be too low. The bigger the eventual revision, the further too low the forecast.
-</div>
-
-```{r}
-bb |> transmute(`How much the latest week was later revised` = str_replace_all(rev_bin, "\n", " "),
-                `Forecasts` = format(n, big.mark = ","),
-                `Typical forecast error` = pct(med_err, 0),
-                `% of forecasts too low` = pct(pct_below, 0)) |>
-  kable(caption = "Table 5. Forecasts are more often too low when the latest data point was later revised up. All models, current week and one week ahead. Error is the forecast median compared with the final value: −20% means the forecast was 20% below what happened.")
-```
-
-* When the latest week was barely revised, forecast medians were close (typical error `r pct(nb(2), 0)`).
-* When it was later revised up by 15–30%, forecasts were typically `r f1(abs(nb(4)), 0)`% too low. When it was revised up by more than 30%, they were `r f1(abs(nb(5)), 0)`% too low.
-* Most of the shortfall in the data passes straight into the forecast, and it doesn't fade for forecasts several weeks ahead.
-
-**Why doesn't this show up in Question 3?** It does, but only a little. Comparing weeks with similar flu activity, a current-week forecast made when the latest data were 15% too low scored about `r f1((exp(r$h0_relrev_level$estimate * (log(16) - log(3))) - 1) * 100, 0)`% worse than one made when the data were 2% too low. Forecast ranges are usually wide enough to cover a shortfall of a few percent, so the overall score is only mildly hurt even though the center of the forecast is off.
-
-## 5. Could forecasters have done better?
-
-<div class="answer">
-**Short answer:** Yes. No model adjusted for the expected upward revision, and a simple state-by-state correction would have removed about half of the error in the starting value.
-</div>
-
-**Did any model anticipate the revision?** Seven models also submitted a "nowcast" of the week that had just been first reported (horizon −1). If a model expected backfill, its nowcast should be *higher* than the first report and closer to the final value. None was:
-
-```{r}
-r$nowcast |>
-  transmute(Model = mod_name, `State-weeks` = n,
-            `Error of model's nowcast (pp)` = f1(mae_model_pp, 3),
-            `Error of the raw first report (pp)` = f1(mae_report_pp, 3),
-            `% of weeks the model was closer` = pct(pct_closer, 0)) |>
-  kable(caption = "Table 6. Average distance from the final value: each model's nowcast compared with simply using the first report. Lower is better. The baseline repeats the first report exactly.")
-```
-
-Every model's nowcast was, on average, further from the truth than the raw first report.
-
-**A simple correction.** Because each state tends to be revised by a similar amount, the revision can be predicted. Each week, using only data published that week, we calculated how much each state's recent weeks had been revised since their first report, then scaled up the newest number by that amount. The typical correction was about +`r f1(100 * (r$corr_factor_summ$median - 1), 0)`%, and much larger in states like Vermont.
-
-* The average error of the starting value fell from `r f1(r$corr_eval$mae_raw_pp, 3)` to `r f1(r$corr_eval$mae_corr_pp, 3)` percentage points, **`r f1(r$corr_eval$mae_reduction, 0)`% lower** (`r pct(r$corr_eval_nowy$mae_reduction, 0)` lower without Wyoming).
-* The corrected value was closer to the truth in `r pct(r$corr_eval$pct_improved, 0)` of state-weeks and further in `r pct(r$corr_eval$pct_worse, 0)`.
-* On the same weeks, the ensemble's own nowcast had an error of `r f1(r$corr_vs_ens$mae_ens_pp, 3)` points, compared with `r f1(r$corr_vs_ens$mae_corr_pp, 3)` for the corrected first report.
-
-```{r fig-mech, fig.cap="**Figure 4.** (A) Forecast error (median and middle 50%) for the FluSight baseline and ensemble, grouped by how much the latest week of data was later revised. Below zero = forecast too low. (B) Average error of the starting value over the season: the raw first report (gray) and the corrected first report (green)."}
-include_graphics("figs/fig-mechanism.png")
-```
-
-The correction can't fix Wyoming-style zeros: zero times any factor is still zero. Those need a separate rule that treats a sudden zero as missing.
-
-## What we recommend
-
-1. **Correct the latest week in heavily revised states** (for example ME, VT, SD, MT, MA, AL, IL, TN) before fitting models, using each state's recent revision history. The hub could publish a correction factor or nowcast alongside the target data.
-2. **Treat a zero after non-zero weeks as missing** (as in WY and DC), not as a real observation.
-3. **Keep archiving every weekly release** of the ED target, so this analysis can be repeated. One week is currently missing from the archive.
-4. **For the Paraguay paper**, add a measure of activity level to the revision regression to check how much of the reported effect is really epidemic intensity.
-
-## Technical details
-
-This section is for readers who want the methods and the full recreation of the Paraguay analysis.
-
-### Data and definitions
-
-* **Target.** `wk inc flu prop ed visits`: the weekly proportion of ED visits with an influenza diagnosis, by state (NSSP). Shown here as percent of ED visits; absolute revisions are in percentage points (pp).
-* **Weekly releases.** Rebuilt from the FluSight hub: `auxiliary-data/target-data-archive/target-ed-visits-prop_<date>.csv` for early-season snapshots and `target-data/time-series.csv` (`as_of` column) from 17 December 2025 onward, giving 35 weekly snapshots. The snapshot with data through 22 November 2025 is missing, so the first report for that week (forecast round of 29 November) is unavailable.
-* **Final value.** The 7 October 2026 release. 157 of 1,508 season state-weeks still changed between July and October, by at most 0.12 pp.
-* **Timing.** Data through Saturday *t* are released on Wednesday *t* + 4, the day forecasts are due for reference date *t* + 7. The latest week forecasters saw is therefore horizon −1, and the revision linked to each forecast is that week's first report vs final value: `diff = final − first report`.
-* **Locations.** `r r$n_states` jurisdictions (49 states and DC) plus the US. Missouri has no NSSP data before June 2026 and is excluded. The US is excluded from state summaries.
-* **Models.** The 16 models in the hub's season ED evaluation (`reports/Flu_ED_Visit_Forecasts_WIS_27 May 2026.html`). The main regression keeps the 11 models that submitted horizons 0–3 for at least half of round × location combinations. The CFA Pyrenew E/HE models only submitted horizons −1 to 1 and are used in the horizon analysis. MetroCast covered 13 locations, UGuelph-CompositeCurve 3 rounds and DMAPRIME-HYB 1 location, so they are not included (Table A1).
-* **Scoring.** WIS from the 23 submitted quantiles against final values (`scoringutils` 2.1), averaged over horizons 0–3 for each model × location × reference date (`r format(r$n_obs_main, big.mark = ",")` observations, `r r$n_rounds_main` rounds).
-
-### The model comparison (Question 3)
-
-For model *m*, location *l* and forecast date *t*, with WIS averaged over horizons 0–3, *d* the absolute first-report revision of the latest week in units of 0.01 pp (the reporting resolution), and *L* the final value of that week in percent:
-
-$$\log(\text{WIS}_{ltm}) = \alpha_{lm} + \beta_{lm}\,\log(1 + d_{lt}) + \gamma_{lm}\,\log(L_{lt} + 0.01) + \varepsilon_{ltm}$$
-
-Each model × location has its own intercept, revision slope and level slope. A model's slope in Table 4 is its β averaged over locations, as `marginaleffects::avg_slopes()` would compute it. We calculated these as exact linear combinations of the coefficients, which gives identical results much faster (checked in `R/check-helpers.R`). Differences from the baseline are differences of these averages. Dropping the γ term gives the Paraguay specification (Appendix A3).
-
-**Standard errors.** All models face the same revision in a given state-week, so their errors are correlated. Standard errors are clustered by location × forecast date (HC1). Clustering widens the interval for each model's own slope, but narrows intervals for differences from the baseline, because the shared error cancels out of the comparison. The Paraguay analysis used ordinary least-squares standard errors; both versions are shown in Appendix A3.
-
-### Alternative specifications
-
-```{r fig-conf, fig.cap="**Figure 5. Other ways of separating revisions from flu activity give the same answer.** (A) Each point is a state-week: revisions in percentage points are larger when flu activity is higher. (B) The slope on revision size, pooled across all models, under different setups. A value of 1 (top row, the Paraguay setup) means forecast error rises in proportion to revision size; 0 means no effect. Every version that accounts for flu activity is close to 0. Lines are 95% confidence intervals (clustered)."}
-include_graphics("figs/fig-confounding.png")
-```
-
-```{r}
-r$spec_df |>
-  mutate(spec = str_replace_all(spec, "\n", " ")) |>
-  transmute(Specification = spec, `Pooled slope (95% CI)` = paste0(f1(estimate, 3), " (", f1(conf.low, 2), ", ", f1(conf.high, 2), ")"),
-            p = format.pval(p.value, digits = 2, eps = 1e-4)) |>
-  kable(caption = "Table 7. Pooled slope on log revision under alternative specifications (all models; clustered SEs).")
-```
-
-* Adding forecast-date fixed effects, or measuring the revision as a percent of the final value, also brings the pooled slope to about 0.
-* The unadjusted slope for WIS relative to baseline (`r f1(r$rel_slope_overall$estimate, 2)`) means models' advantage over the baseline shrinks at high activity. That is about peak weeks, not revisions, and it disappears once level is included (`r f1(r$rel_level_overall$estimate, 3)`).
-* **Bias regression (Question 4).** Regressing log(forecast median ÷ observed) on log(final ÷ first report) gives an elasticity of `r f1(r$bias_slopes$estimate[r$bias_slopes$horizon == 0], 2)` at horizon 0 (95% CI `r f1(r$bias_slopes$conf.low[r$bias_slopes$horizon == 0], 2)` to `r f1(r$bias_slopes$conf.high[r$bias_slopes$horizon == 0], 2)`) and `r f1(r$bias_slopes$estimate[r$bias_slopes$horizon == 3], 2)` at horizon 3.
-* **Level-adjusted WIS penalty (Question 4).** A horizon-0 model with relative backfill and level gives a slope of `r ci(r$h0_relrev_level, 3)`, the basis for the 15% vs 2% comparison.
-
-### The real-time correction
-
-For each data-through week *T* and state, using only the snapshot published at *T*: the correction factor is the median ratio of current value to first report over target weeks 5–12 weeks old. The newest first report is multiplied by this factor (median `r f1(r$corr_factor_summ$median, 2)`; 10th–90th percentile `r f1(r$corr_factor_summ$q10, 2)`–`r f1(r$corr_factor_summ$q90, 2)`). It was evaluated on `r format(r$corr_eval$n, big.mark = ",")` state-weeks (`r r$corr_eval$weeks` weeks from `r format(r$corr_eval$first_week, "%b %d")`, once enough history existed).
-
-### Limitations
-
-* One season (2025–26, 28 reporting weeks). Patterns may change if NSSP reporting changes.
-* One forecast round is lost to the missing archive snapshot.
-* Each forecast is linked to the revision of the latest week only. Earlier weeks were also still being revised, though by much less.
-* The level adjustment uses the *final* level, which forecasters didn't know. That suits the question "does the revision itself matter?", but it isn't a real-time predictor.
-* These are observational associations; heavily revised states may also be harder to forecast for other reasons. Location-specific intercepts absorb fixed differences between states.
-
-## Appendix
-
-### A1. Model inclusion
-
-```{r}
-r$coverage |>
-  transmute(Model = model, Label = label, Rounds = rounds, Locations = locations, `ED horizons` = horizons,
-            `% round × location` = f1(pct_round_loc, 0), `In main regression` = ifelse(in_main, "yes", "no")) |>
-  kable()
-```
-
-Mean WIS (pp, horizons 0–3) for context. This is not a fair ranking, because models covered different locations and weeks.
-
-```{r}
-r$season_wis |> transmute(Model = mod_name, `Mean WIS (pp)` = f1(mean_wis_pp, 3), N = n) |> kable()
-```
-
-### A2. All states
-
-```{r fig-states, fig.cap="**Figure A1. First report vs final value in every state.** Black line = final values. Points = first reports, joined to the final value by a bar colored by the size of the revision. States are ordered from largest to smallest typical revision."}
-include_graphics("figs/fig-states.png")
-```
-
-```{r fig-dir, fig.height=9, fig.cap="**Figure A2. Direction and size of revisions by state.** (A) Share of first reports revised up ≥5% (backfill), changed <5%, or revised down ≥5% (backdrain). (B) Typical (median) revision as % of final."}
-include_graphics("figs/fig-state-direction.png")
-```
-
-```{r}
-st |>
-  transmute(State = location_name, `Median revision (%)` = f1(median_rel, 1), `Median |revision| (%)` = f1(median_abs_rel, 1),
-            `Median |revision| (pp)` = f1(median_abs_pp, 3), `Max |revision| (pp)` = f1(max_abs_pp, 3),
-            `% backfill` = f1(pct_backfill, 0), `% minor` = f1(pct_minor, 0), `% backdrain` = f1(pct_backdrain, 0)) |>
-  kable(caption = paste0("Table A2. All jurisdictions. States differ significantly in update type (χ² = ", f1(r$chisq$statistic, 0), ", simulated p < 0.001)."))
-```
-
-```{r fig-stab, fig.cap="**Figure A3. How quickly values settle.** (A) Median (line), 50% and 90% ranges of the revision still to come, by publication week. (B) Weeks until a value is within 5% of final and stays there."}
-include_graphics("figs/fig-stabilization.png")
-```
-
-```{r}
-sb |> transmute(`Weeks until stable` = stable_cat, `State-weeks` = n, Share = pct(pct, 1)) |> kable()
-```
-
-The small "6+ weeks" group is concentrated in California (14 state-weeks), Wyoming (11, mostly the outage), Rhode Island (8) and New York (6).
-
-### A3. Recreating the Paraguay analysis
-
-This section repeats the Paraguay paper's analysis exactly, without the flu-activity adjustment. As explained in Question 3, for the ED target these slopes mostly reflect how forecast errors grow with flu activity, so they should not be read as measures of how models handle revisions.
-
-**Specification.** For model *m*, location *l* and forecast date *t*, with WIS averaged over horizons 0–3 and *d* the absolute first-report revision of the latest week in units of 0.01 pp (playing the role of one SARI case):
-
-$$\log(\text{WIS}_{ltm}) = \alpha_{lm} + \beta_{lm}\,\log(1 + d_{lt}) + \varepsilon_{ltm}$$
-
-Each model × location has its own intercept and slope (`r r$lm_nparam` coefficients; R² = `r f1(r$lm_r2, 2)`). A model's **degradation rate** is its slope averaged over locations.
-
-```{r fig-c, fig.cap="**Figure A4. WIS vs absolute revision by model (recreating Paraguay Figure 3C).** Points are location × forecast-date WIS (horizons 0–3). Lines and ribbons are predicted WIS averaged over locations with 95% CIs. Both axes are log scales."}
-include_graphics("figs/fig-wis-vs-revision.png")
-```
-
-```{r fig-forest, fig.cap="**Figure A5. Degradation rates by model** (Paraguay specification), with model-based and clustered 95% CIs. Dashed line = pooled slope across models."}
-include_graphics("figs/fig-degradation-rates.png")
-```
-
-```{r}
-r$slope_table |>
-  left_join(r$slopes_vs_base_cl |> mutate(mod_name = str_remove(term, " - Baseline")) |>
-              select(mod_name, d = estimate, dlo = conf.low, dhi = conf.high, dp = p.value), by = "mod_name") |>
-  transmute(Model = mod_name,
-            `Degradation rate (clustered 95% CI)` = paste0(f1(naive, 2), " (", f1(cl_lo, 2), ", ", f1(cl_hi, 2), ")"),
-            `WIS increase per 10% larger revision` = pct(elas(naive), 1),
-            `Difference vs baseline (95% CI)` = ifelse(is.na(d), "—", paste0(f1(d, 2), " (", f1(dlo, 2), ", ", f1(dhi, 2), ")")),
-            `p (Z test)` = ifelse(is.na(dp), "—", format.pval(dp, digits = 2, eps = 1e-4))) |>
-  kable(caption = "Table A3. Degradation rates (Paraguay specification) and differences from FluSight-baseline (clustered SEs).")
-```
-
-* The pooled slope is `r ci(r$slopes_overall_cl)`: taken at face value, a 10% larger revision goes with about `r f1(elas(r$slopes_overall_cl$estimate), 0)`% higher WIS.
-* The baseline is flattest (`r f1(r$slope_table$naive[1], 2)`) and every other model is significantly steeper; NEU-FluBcast is steepest (`r f1(r$slope_table$naive[r$slope_table$mod_name == "NEU-FluBcast"], 2)`). This reverses the Paraguay pattern, where the baseline degraded most.
-* **Standard errors.** Clustering by location × date nearly triples the pooled slope's standard error (`r f1(r$slopes_overall$std.error, 3)` → `r f1(r$slopes_overall_cl$std.error, 3)`) but makes comparisons with the baseline more precise.
-* **Backfill vs backdrain.** With only `r ut$n[ut$update_type == "backdrain"]` backdrain state-weeks, backdrain weeks had lower WIS (Welch t-test on log WIS, p < 0.001). This mostly reflects *when* backdrain happened, not an effect of its direction.
-* **Dropping Wyoming and the US** leaves the slope unchanged (`r f1(r$slopes_sens_overall$estimate, 3)` vs `r f1(r$slopes_overall_cl$estimate, 3)`).
-
-**By horizon.**
-
-```{r fig-hz, fig.cap="**Figure A6. Paraguay-style degradation rates by horizon**, fit separately for each horizon (clustered CIs; not adjusted for flu activity). Black = all models pooled. Horizon −1 is the nowcast of the revised week; seven models submitted it."}
-include_graphics("figs/fig-horizon-slopes.png")
-```
-
-At horizon −1 the baseline has the steepest slope (`r f1(r$hz_slopes$estimate[r$hz_slopes$mod_name == "Baseline" & r$hz_slopes$horizon == -1], 2)`), because it repeats the first report and takes the full revision as error. For horizons 0–3 the Table A3 pattern holds at every horizon. The CFA Pyrenew models sit in the middle.
-
-**Alternative specifications by model.**
-
-```{r}
-r$slope_table |>
-  transmute(Model = mod_name, `Paraguay spec.` = f1(naive, 2),
-            `+ flu level (95% CI)` = paste0(f1(level_adj, 2), " (", f1(level_lo, 2), ", ", f1(level_hi, 2), ")"),
-            `Excl. WY & US` = f1(no_wy, 2), `Relative revision` = f1(relrev, 2)) |>
-  kable(caption = "Table A4. Each model's slope under the Paraguay specification and alternatives.")
-```
-
-**By location.** Location-specific slopes averaged over models range from about 0.1 to 1.6. The steepest are in states with *small* typical revisions (e.g., CO, MD, FL, NJ, PA), which also points to flu activity rather than revisions.
-
-```{r fig-loc, fig.height=8, out.width="60%", fig.cap="**Figure A7.** Location-specific slopes (Paraguay specification) averaged over models, with clustered 95% CIs."}
-include_graphics("figs/fig-state-slopes.png")
-```
-
-### A4. Reproducibility
-
-Code is in `R/` and runs from the project root. Set the FluSight hub path with `FLUSIGHT_HUB` (default `~/projects/FluSight-forecast-hub`):
-
-1. `R/01-build-vintages.R`: rebuilds the weekly releases and revisions (`data/ed_revisions.csv`)
-2. `R/02-score-forecasts.R`: WIS for the 16 report models (`data/ed_wis.csv`)
-3. `R/03-analysis.R`: figures, regressions and extensions (`figs/`, `data/results.rds`)
-4. `R/check-helpers.R`: checks the fast slope calculation against `marginaleffects::avg_slopes()`
-5. `report.Rmd`: this report
+# Data and code
+
+Forecasts and data come from the FluSight forecast hub. `Rscript run_all.R` reruns everything and renders this report.
+
+| Script | What it does | Outputs |
+|---|---|---|
+| `R/00-data.R` | Reads the hub: weekly releases of both targets, forecasts, final data | `data/*.csv`, `data/fc_both.parquet` |
+| `R/10-revisions.R` | Part 1 | `data/revisions_results.rds`, `figs/rev-*.png` |
+| `R/20-cross-target.R` | Part 2 | `data/cross_target_results.rds`, `figs/xt-*.png` |
+| `R/30-conversion.R` | Part 3 | `data/conversion_results.rds`, `figs/conv-*.png` |
+| `report.Rmd` + `sections/*.Rmd` | This report | `report.html` |
