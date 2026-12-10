@@ -1,9 +1,11 @@
 # Figure 1. The two datasets: NSSP ED visits vs NHSN hospital admissions, 2025-26.
 #   A-B  National first reports vs final values, with each week's revision underneath
-#   C    Lead-lag: correlation of the weekly values by shift (median and IQR across jurisdictions)
+#   C    Lead-lag: correlation of the weekly values by shift (mean and IQR across jurisdictions)
 #   D    Peak timing: weeks by which the ED peak precedes the admissions peak
 #   E    Weeks until a state-week's value settles (within 5% of final, or the floor, and stays)
 #   F    Typical (median) revision of the first report, by jurisdiction
+# In A-B the dotted line is the 5% stability threshold;
+# D marks the national peak timing.
 # Requires R/00-data.R. Output: figs/fig1-datasets.png
 
 source("R/01-style.R")
@@ -57,22 +59,27 @@ stab <- revs |>
     summarize(weeks_to_stable = { bad <- report_week[!minor]
                                   if (length(bad) == 0) 1L else as.integer(max(bad) + 1) },
               .groups = "drop")
-# median absolute revision of the first report, by jurisdiction
+# mean absolute revision of the first report, by jurisdiction
 box <- first |> filter(location != "US") |>
     group_by(dataset, location) |>
-    summarize(median_abs_rel = 100 * median(abs(rel_diff), na.rm = TRUE), .groups = "drop")
+    summarize(mean_abs_rel = 100 * mean(abs(rel_diff), na.rm = TRUE), .groups = "drop")
 
 # =====================================================================================
 # Lead-lag and peak timing of the observed series (49 jurisdictions)
 # =====================================================================================
 locs <- read_csv("data/locations_eval.csv", show_col_types = FALSE, col_types = cols(location = "c"))
 in_season <- read_csv("data/truth_final.csv", show_col_types = FALSE, col_types = cols(location = "c")) |>
-    filter(between(target_end_date, as.Date("2025-10-04"), as.Date("2026-06-13")), location %in% locs$location) |>
+    filter(between(target_end_date, season_start, season_end),
+           location %in% locs$location) |>
     left_join(locs |> select(location, population), by = "location") |>
     mutate(val = if_else(target == "hosp", observed * 1e5 / population, observed))
+# national series, for the national peak timing (the peak week does not depend on per-capita scaling)
+in_season_us <- read_csv("data/truth_final.csv", show_col_types = FALSE, col_types = cols(location = "c")) |>
+    filter(between(target_end_date, season_start, season_end), location == "US") |>
+    mutate(val = observed)
 
 # correlation of ED in week t with admissions in week t + k, per jurisdiction (k > 0: ED first)
-lead_lag <- in_season |>
+lead_lag_fn <- \(d) d |>
     select(target, location, target_end_date, val) |>
     pivot_wider(names_from = target, values_from = val) |>
     arrange(location, target_end_date) |>
@@ -81,8 +88,10 @@ lead_lag <- in_season |>
         sh <- \(x) if (k >= 0) lead(x, k) else lag(x, -k)   # admissions k weeks later
         tibble(lag = k, r = cor(ed, sh(hosp), use = "complete.obs"))
     }))
+lead_lag <- lead_lag_fn(in_season)
+
 # peak week of each series: the week with the highest value
-peak_timing <- in_season |>
+peak_timing_fn <- \(d) d |>
     arrange(target, location, target_end_date) |>
     group_by(target, location) |>
     slice_max(val, n = 1, with_ties = FALSE) |>
@@ -90,6 +99,8 @@ peak_timing <- in_season |>
     select(target, location, peak_week = target_end_date) |>
     pivot_wider(names_from = target, values_from = peak_week, names_prefix = "peak_") |>
     mutate(peak_diff = as.integer(peak_hosp - peak_ed) / 7)
+peak_timing    <- peak_timing_fn(in_season)
+peak_timing_us <- peak_timing_fn(in_season_us)
 
 # =====================================================================================
 # Figure
@@ -102,38 +113,42 @@ nat_panel <- function(ds_name, ylab, scale_y = 1) {
     d <- rev_us |> filter(dataset == ds_name)
     top <- ggplot(d, aes(target_end_date)) +
         geom_line(aes(y = final_value / scale_y), colour = "grey20", linewidth = 0.5) +
-        geom_point(aes(y = final_value / scale_y, shape = "Final value"), size = 2.2, colour = "grey20") +
+        geom_point(aes(y = final_value / scale_y, shape = "Final"), size = 2.2, colour = "grey20") +
         geom_point(aes(y = reported_value / scale_y, shape = "First report"), size = 2.2,
                    colour = ds_colors[[ds_name]], stroke = 0.8) +
-        scale_shape_manual(values = c("Final value" = 16, "First report" = 1),
-                           breaks = c("First report", "Final value")) +
+        scale_shape_manual(values = c("Final" = 16, "First report" = 16),
+                           breaks = c("First report", "Final")) +
         scale_x_date(limits = date_lim, date_labels = "%b", date_breaks = "1 month", expand = c(0, 0)) +
         scale_y_continuous(limits = c(0, NA), expand = expansion(c(0, 0.05))) +
-        labs(x = NULL, y = ylab, title = paste0(ds_name, ", national")) +
+        labs(x = NULL, y = ylab) +
         grid_y + theme(legend.position = c(0.65, 0.85), axis.text.x = element_blank(),
                        axis.ticks.x = element_blank(), plot.margin = margin(5, 8, 0, 5))
     bot <- ggplot(d, aes(target_end_date, 100 * rel_diff)) +
         geom_hline(yintercept = 0, colour = "grey60") +
+        geom_hline(yintercept = c(-5, 5)[c(-5, 5) >= rev_lim[1]],   # stability threshold
+                   linetype = "dotted", colour = "grey30", linewidth = 0.5) +
         geom_col(fill = ds_colors[[ds_name]], width = 5) +
         scale_x_date(limits = date_lim, date_labels = "%b", date_breaks = "1 month", expand = c(0, 0)) +
-        scale_y_continuous(limits = rev_lim, breaks = seq(0, 30, 10)) +
-        labs(x = NULL, y = "Revised up\n(% of final)") +
+        scale_y_continuous(limits = rev_lim, breaks = seq(-50, 50, 5)) +
+        labs(x = NULL, y = "Revision (%)") +
         grid_y + theme(plot.margin = margin(12, 8, 5, 5))
     plot_grid(top, bot, ncol = 1, align = "v", axis = "lr", rel_heights = c(2.4, 1))
 }
-f1a <- nat_panel("NSSP (ED visits)", "Flu share of ED visits (%)")
-f1b <- nat_panel("NHSN (admissions)", "Flu admissions (thousands)", 1000)
+f1a <- nat_panel("NSSP (ED visits)", "% ED Visits")
+f1b <- nat_panel("NHSN (admissions)", "Weekly hospital admissions")
+
+
 
 # lead-lag on the raw scale: median correlation (and IQR across jurisdictions) by shift
 ll <- lead_lag |> group_by(lag) |>
-    summarize(med = median(r), lo = quantile(r, 0.25), hi = quantile(r, 0.75), .groups = "drop")
-f1c <- ggplot(ll, aes(lag, med)) +
+    summarize(avg = mean(r), lo = quantile(r, 0.25), hi = quantile(r, 0.75), .groups = "drop")
+f1c <- ggplot(ll, aes(lag, avg)) +
     geom_vline(xintercept = 0, colour = "grey70") +
     geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.2, fill = "grey40") +
     geom_line(linewidth = 0.9, colour = "grey15") + geom_point(size = 2.2, colour = "grey15") +
     scale_x_continuous(breaks = -4:4) +
     scale_y_continuous(limits = c(0, 1)) +
-    labs(x = "Weeks by which NSSP leads NHSN", y = "Correlation (median, IQR)", title = "Lead-lag") +
+    labs(x = "Weeks % ED leads admits", y = "Correlation") +
     grid_y
 
 # peak timing: admissions peak week minus ED peak week, every jurisdiction
@@ -142,37 +157,45 @@ f1d <- ggplot(pk, aes(peak_diff, n)) +
     geom_vline(xintercept = 0, colour = "grey70") +
     geom_col(width = 0.7, fill = "grey35") +
     geom_text(aes(label = n), vjust = -0.4, size = 4.2) +
+    geom_point(data = pk |> filter(peak_diff == peak_timing_us$peak_diff), aes(y = n + 0.18 * max(pk$n)),
+               shape = 25, size = 3.2, fill = "black") +
+    geom_text(data = pk |> filter(peak_diff == peak_timing_us$peak_diff), aes(y = n + 0.27 * max(pk$n)),
+              label = "National", size = 4) +
     scale_x_continuous(breaks = seq(min(pk$peak_diff), max(pk$peak_diff))) +
-    scale_y_continuous(expand = expansion(c(0, 0.12))) +
-    labs(x = "Weeks by which NSSP peaks first", y = "Jurisdictions", title = "Peak timing") +
+    scale_y_continuous(expand = expansion(c(0, 0.05)), limits = c(0, 1.32 * max(pk$n))) +
+    labs(x = "Weeks % ED peaks before admits", y = "Jurisdictions") +
     grid_y
 
 # weeks until values settle
 stab_pct <- stab |>
-    mutate(cat = cut(weeks_to_stable, c(0, 1, 2, 3, 5, Inf), c("1", "2", "3", "4-5", "6+"))) |>
+    mutate(cat = cut(weeks_to_stable, c(0, 1, 2, 3, Inf), c("1", "2", "3", "4+"))) |>
     count(dataset, cat, .drop = FALSE) |>
     group_by(dataset) |> mutate(pct = 100 * n / sum(n)) |> ungroup()
+dodge <- position_dodge(width = 0.8)
 f1e <- ggplot(stab_pct, aes(cat, pct, fill = dataset)) +
-    geom_col(position = position_dodge(width = 0.8), width = 0.75) +
-    scale_fill_manual(values = ds_colors) +
+    geom_col(position = dodge, width = 0.75) +
+    geom_text(aes(label = round(pct), colour = dataset), position = dodge, vjust = -0.4, size = 3.4,
+              show.legend = FALSE) +
+    scale_fill_manual(values = ds_colors, labels = c("NSSP (ED visits)" = "ED", "NHSN (admissions)" = "Admits")) +
+    scale_colour_manual(values = ds_colors) +
     scale_y_continuous(limits = c(0, 100), expand = expansion(c(0, 0.02))) +
-    labs(x = "Weeks until the value settles", y = "State-weeks (%)", title = "Stabilization") +
+    labs(x = "Stabilization delay (weeks)", y = "Jurisdiction-weeks (%)") +
     grid_y + theme(legend.position = c(0.4, 0.85))
 
-# typical (median) absolute revision of the first report, by jurisdiction
+# mean absolute revision of the first report, by jurisdiction
 set.seed(1)   # fixed jitter, so the figure is reproducible
-f1f <- ggplot(box, aes(dataset, median_abs_rel, colour = dataset)) +
+f1f <- ggplot(box, aes(dataset, mean_abs_rel, colour = dataset)) +
     geom_boxplot(outlier.shape = NA, width = 0.5, linewidth = 0.5) +
     geom_jitter(width = 0.12, height = 0, size = 1.1, alpha = 0.6) +
     scale_colour_manual(values = ds_colors, guide = "none") +
-    scale_x_discrete(labels = \(x) str_replace(x, " \\(", "\n(")) +
+    scale_x_discrete(labels = c("ED", "Admits")) +
     scale_y_continuous(limits = c(0, NA), expand = expansion(c(0, 0.05))) +
-    labs(x = NULL, y = "Median revision of first report (%)", title = "Revision size by jurisdiction") +
+    labs(x = NULL, y = "Mean revision (%)") +
     grid_y
 
 fig1 <- plot_grid(
     plot_grid(f1a, f1b, nrow = 1, labels = c("A", "B"), label_size = 18),
     plot_grid(f1c, f1d, f1e, f1f, nrow = 1, labels = c("C", "D", "E", "F"), label_size = 18,
-              rel_widths = c(1, 1, 1.1, 0.85)),
-    ncol = 1, rel_heights = c(1.1, 1))
-save_fig(fig1, "fig1-datasets.png", 16, 10.5)
+              rel_widths = c(1, 1, 1.2, 0.8)),
+    ncol = 1, rel_heights = c(1.3, 1))
+save_fig(fig1, "fig1-datasets.png", 12, 8)

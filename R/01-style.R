@@ -32,7 +32,7 @@ short <- \(m) m |> str_replace("^UGA_flucast-", "UGA-") |> str_replace("^LosAlam
     str_replace("^FluSight-", "FluSight ")
 
 # dataset colors (not used for models)
-ds_colors <- c("NSSP (ED visits)" = "#332288", "NHSN (admissions)" = "#D55E00")
+ds_colors <- c("NSSP (ED visits)" = "#8F7FD9", "NHSN (admissions)" = "#D55E00")
 save_fig <- \(p, f, w, h) ggsave(file.path(out, f), p, width = w, height = h, dpi = 300, bg = "white")
 
 # Missouri and Wyoming are excluded from the evaluation (the national series still includes them)
