@@ -1,0 +1,21 @@
+method,model,horizon,n,share,lo,hi
+Ensemble: regression,ens,0,1274,0.0785806586294141,0.005217159447522946,0.11434721239751439
+Ensemble: regression,ens,1,1274,0.025547450291345752,-0.014235394814699395,0.051459435654034616
+Ensemble: regression,ens,2,1274,-0.006008786916289699,-0.02839550530611221,0.027219493059072532
+Ensemble: regression,ens,3,1274,-0.013611224200339223,-0.06475993031098493,0.020927471788558413
+Baseline: regression,base,0,1274,0.08476164494961225,-5.3560098259949895e-5,0.09098434290091621
+Baseline: regression,base,1,1274,0.04035955318630369,-0.013217142422957373,0.07850126368522276
+Baseline: regression,base,2,1274,0.016282347197448477,-0.024593201188320202,0.07964655434839563
+Baseline: regression,base,3,1274,-0.028182593263745392,-0.07243692077800258,0.0379473234954497
+Baseline: true counterfactual,base,0,NA,-0.020159356497734926,NA,NA
+Baseline: true counterfactual,base,1,NA,-0.023792062748642318,NA,NA
+Baseline: true counterfactual,base,2,NA,-0.02836481097349175,NA,NA
+Baseline: true counterfactual,base,3,NA,-0.03171141517553222,NA,NA
+Ensemble: shifted by estimated pass-through,ens,0,NA,0.013047957215380102,NA,NA
+Ensemble: shifted by estimated pass-through,ens,1,NA,-0.0021116691348166405,NA,NA
+Ensemble: shifted by estimated pass-through,ens,2,NA,-0.007134833815701347,NA,NA
+Ensemble: shifted by estimated pass-through,ens,3,NA,-0.008455493019746685,NA,NA
+Ensemble: shifted by full error (upper bound),ens,0,NA,0.004151994748462284,NA,NA
+Ensemble: shifted by full error (upper bound),ens,1,NA,-0.0029807780350503688,NA,NA
+Ensemble: shifted by full error (upper bound),ens,2,NA,-0.00822606191662345,NA,NA
+Ensemble: shifted by full error (upper bound),ens,3,NA,-0.010760595446327015,NA,NA

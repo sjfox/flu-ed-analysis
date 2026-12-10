@@ -1,0 +1,101 @@
+```{r xt-setup, include=FALSE}
+r <- readRDS("data/cross_target_results.rds")
+f1 <- \(x, d = 2) formatC(x, format = "f", digits = d)
+rat <- \(m) { x <- r$rel_primary |> filter(model == m, scale == "log")
+  paste0(f1(x$ratio), " (95% CI ", f1(x$ratio_lo), "–", f1(x$ratio_hi), ")") }
+cov50 <- \(m, tg) r$coverage$coverage[r$coverage$model == m & r$coverage$target == tg & r$coverage$range == 50]
+tm <- "LosAlamos-ThinMint"
+lvl <- r$lead_lag_best |> filter(series == "level"); chg <- r$lead_lag_best |> filter(series == "change")
+llm <- r$lead_lag_median |> filter(series == "level")
+llc <- r$lead_lag_median |> filter(series == "change")
+pt <- r$peak_timing
+n_j <- nrow(pt)
+team_cor <- r$loc_rel |> filter(model != "FluSight-ensemble") |> group_by(model) |>
+  summarize(rho = cor(ed, hosp, method = "spearman"))
+tmr <- r$loc_rel |> filter(model == tm)
+```
+
+Many teams submit forecasts for both targets. Here we ask whether a model that forecasts hospital admissions well also forecasts ED visits well. First, we look at how the two observed data streams relate to each other.
+
+**Models and scoring.** We use the 8 models that met the inclusion criterion of the FluSight ED evaluation and also forecast admissions. Each is scored only on the weeks, states and horizons where all 8 forecast both targets (`r format(r$n_complete_units, big.mark = ",")` forecasts per model and target), using the same 49 jurisdictions and final data as the FluSight evaluation. Skill is the **relative WIS**: the model's average forecast error (WIS) divided by the FluSight baseline's on the same forecasts and target. Below 1 means better than the baseline; 0.7 means 30% less error. Because ED is a percentage and admissions are counts, we score both on the **log scale**, which measures errors in relative terms and weights large and small states similarly.
+
+### 2.1 Do ED visits and admissions move together, and which comes first?
+
+<div class="answer">
+**Short answer:** The two series track each other very closely in every jurisdiction, and they move almost in step. Where there is a difference, **ED visits move slightly before admissions**: admissions peaked one week after ED in `r sum(pt$peak_diff == 1)` of `r n_j` jurisdictions and in the same week in `r sum(pt$peak_diff == 0)`.
+</div>
+
+We compared the observed season (October 2025 to June 2026) for each of the `r n_j` jurisdictions in two ways:
+
+* **Lead-lag correlation.** We shift the admissions series by 0, 1, 2… weeks and measure how closely it matches the ED series (correlation, where 1 is a perfect match). If the best match comes when ED is shifted one week ahead, ED *leads* admissions by a week.
+* **Peak timing.** We find each series' peak week (the week with the highest value) and take the difference.
+
+```{r xt-fig-leadlag, fig.cap="**Figure 2.1. ED visits and hospital admissions move almost in step, with ED slightly ahead.** (A) Correlation between weekly ED visits and admissions shifted by different numbers of weeks; each gray line is a jurisdiction and the black line is the median. Positive shifts line ED up ahead of admissions. (B) For each jurisdiction, the shift with the highest correlation (gray) and the difference between the two peak weeks (blue). (C) ED peak week vs admissions peak week; points above the dashed line are jurisdictions where admissions peaked later. Larger points represent more jurisdictions."}
+include_graphics(normalizePath("archive/figs/xt-leadlag.png"))
+```
+
+```{r xt-tab-leadlag}
+tibble(
+  ` ` = c("Correlation, no shift", "Correlation, ED shifted 1 week ahead", "Correlation, admissions shifted 1 week ahead",
+          "Jurisdictions where the best shift is 0 / ED 1 week ahead / admissions 1+ weeks ahead",
+          "Jurisdictions where ED peaked first", "Jurisdictions where both peaked the same week",
+          "Jurisdictions where admissions peaked first"),
+  `Weekly values` = c(f1(llm$median_r[llm$lag == 0]), f1(llm$median_r[llm$lag == 1]), f1(llm$median_r[llm$lag == -1]),
+              paste(sum(lvl$best_lag == 0), sum(lvl$best_lag > 0), sum(lvl$best_lag < 0), sep = " / "),
+              paste0(sum(pt$peak_diff > 0), " of ", n_j), paste0(sum(pt$peak_diff == 0), " of ", n_j),
+              paste0(sum(pt$peak_diff < 0), " of ", n_j)),
+  `Week-to-week changes` = c(f1(llc$median_r[llc$lag == 0]), f1(llc$median_r[llc$lag == 1]), f1(llc$median_r[llc$lag == -1]),
+              paste(sum(chg$best_lag == 0), sum(chg$best_lag > 0), sum(chg$best_lag < 0), sep = " / "),
+              "", "", "")
+) |> kable(caption = "Table 2.1. Lead-lag and peak timing across jurisdictions. Correlations are medians across jurisdictions, on the log scale.")
+```
+
+* **The series are most alike with no shift.** In `r sum(lvl$best_lag == 0)` of `r n_j` jurisdictions the weekly values correlate best when lined up week for week (median correlation `r f1(llm$median_r[llm$lag == 0])`), because both follow the same seasonal wave.
+* **But the match is lopsided in ED's favor.** Looking at week-to-week changes, which removes the shared seasonal shape, this week's change in ED matches next week's change in admissions (`r f1(llc$median_r[llc$lag == 1])`) much better than last week's (`r f1(llc$median_r[llc$lag == -1])`). In `r sum(chg$best_lag > 0)` of `r n_j` jurisdictions the best match has ED a week or more ahead.
+* **The lead is less than a week on average.** Weekly data can only show whole weeks, so a lead of a few days appears as a mix of "same week" and "one week" (Figure 2.1B). Mississippi and Nebraska, where admissions "peaked" six or seven weeks earlier, had two waves of similar size (late December and mid-February); the two targets simply picked different waves as the highest.
+
+### 2.2 Overall skill on each target
+
+<div class="answer">
+**Short answer:** Models that forecast admissions well also forecast ED visits well. LosAlamos-ThinMint is the one clear exception: it is relatively better at ED.
+</div>
+
+```{r xt-fig-scatter, fig.cap="**Figure 2.2. Each model's relative WIS on ED visits (y) against hospital admissions (x).** Large points are each model's overall relative WIS across all 49 jurisdictions; small faded points of the same color are the same model in each jurisdiction (Figure 2.4 shows them one model at a time). The baseline is 1 everywhere by definition, so it appears only as the gray overall point. Points on the dashed diagonal are equally good, relative to the baseline, on both targets; points below it are relatively better at ED. Left: log scale (our primary comparison). Right: natural scale (FluSight's convention)."}
+include_graphics(normalizePath("archive/figs/xt-rwis-scatter.png"))
+```
+
+* **Rankings agree.** Ranking the 7 non-baseline models on each target gives nearly the same order (Kendall's τ = `r f1(r$tau)` on the log scale, where 1 is identical order).
+* **Four models are the best on both targets:** UGA-INFLAenza, NAU-vulPES, CMU-TimeSeries and the FluSight ensemble, each with 36–43% less error than the baseline on both targets.
+* **LosAlamos-ThinMint sits well below the diagonal.** It beats the baseline on ED but not on admissions; its ED relative WIS is `r rat(tm)` times its admissions relative WIS.
+* **The scale matters for two models.** On the natural scale, CMU-TimeSeries and NAU-vulPES look relatively worse on ED; on the log scale the difference disappears. On the natural scale, admission scores are dominated by large states, while ED percentages weight all states similarly.
+
+### 2.3 Are the forecast ranges right on both targets?
+
+<div class="answer">
+**Short answer:** Mostly yes, and in the same way on both targets: models whose prediction intervals are well sized for admissions are also well sized for ED.
+</div>
+
+A forecast's prediction intervals should contain the observed value as often as they claim: a 50% interval should contain it 50% of the time, and a 95% interval 95% of the time.
+
+```{r xt-fig-calib, fig.cap="**Figure 2.3. How often each model's prediction intervals contained the observed value, for ED (blue) and admissions (orange).** The x-axis is the interval's nominal size (e.g. a 50% interval); the y-axis is how often it actually contained the truth. On the dashed diagonal, intervals are exactly the right size. Above it, intervals were too wide; below it, too narrow."}
+include_graphics(normalizePath("archive/figs/xt-calibration.png"))
+```
+
+* For most models the ED and admission curves lie close together: whatever a model's intervals got right or wrong on one target, they did similarly on the other.
+* **LosAlamos-ThinMint's ED intervals are wider than its admission intervals:** its 50% intervals contained `r f1(cov50(tm, "ed"), 0)`% of ED values vs `r f1(cov50(tm, "hosp"), 0)`% for admissions. Its better ED score comes with more cautious ED forecasts.
+
+### 2.4 Does skill carry over within each jurisdiction?
+
+<div class="answer">
+**Short answer:** Only partly. A model's overall skill carries over between targets, but in an individual jurisdiction, doing well on admissions is a weak guide to doing well on ED.
+</div>
+
+Figure 2.4 splits the small points of Figure 2.2 (log scale) into one panel per model. Each point is one jurisdiction: its relative WIS on admissions (x) and on ED (y) for that model.
+
+```{r xt-fig-juris, fig.cap="**Figure 2.4. Relative WIS on ED visits vs hospital admissions, by jurisdiction, for each model (log scale).** Each point is one of the 49 jurisdictions. Points on the dashed diagonal are equally good on both targets; points in the lower-left corner beat the baseline on both. ρ is the rank correlation across jurisdictions (1 = same order on both targets)."}
+include_graphics(normalizePath("archive/figs/xt-rwis-jurisdictions.png"))
+```
+
+* **There is much more spread within a model than between models.** In a single jurisdiction, a model can beat the baseline on one target and lose to it on the other, because each jurisdiction contributes only 27 weeks of forecasts.
+* **How well the jurisdictions line up varies a lot between models**: the rank correlation ranges from `r f1(min(team_cor$rho))` to `r f1(max(team_cor$rho))` across the six team models. The overall agreement in Figure 2.2 comes from averaging over many jurisdictions.
+* **ThinMint's points sit below the diagonal in `r round(100 * mean(tmr$ed < tmr$hosp))`% of jurisdictions**, so its ED advantage is broad rather than driven by a few places.

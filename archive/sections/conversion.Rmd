@@ -1,0 +1,132 @@
+```{r conv-setup, include=FALSE}
+r <- readRDS("data/conversion_results.rds")
+f1 <- \(x, d = 2) formatC(x, format = "f", digits = d)
+pc <- \(x) paste0(formatC(100 * (x - 1), format = "f", digits = 0), "%")
+gm <- \(x) exp(mean(log(x)))
+bl <- "FluSight-baseline"
+pen <- \(m, col = "penalty") r$penalty[[col]][r$penalty$model == m]
+teams <- r$penalty |> filter(model != bl)
+teams_a <- r$penalty_all |> filter(model != bl)
+geo <- c(rt = gm(teams$penalty), final = gm(teams$penalty_final))
+geo_a <- c(rt = gm(teams_a$penalty), final = gm(teams_a$penalty_final))
+pen_a <- \(m) r$penalty_all$penalty[r$penalty_all$model == m]
+cov <- \(v) f1(r$cov95$cov95[r$cov95$variant == v], 0)
+conv_only <- r$all_rwis |> filter(group == "Converted (admissions only)")
+top_conv_rank <- which(r$all_rwis$source_model == conv_only$source_model[1] & r$all_rwis$kind == "converted")
+e <- \(m, col = "est") r$ens[[col]][r$ens$model == m]
+lh <- \(an, h) r$loss_horizon$penalty[r$loss_horizon$anchor == an & r$loss_horizon$horizon == h]
+lp <- \(an, ph) r$loss_phase$penalty[r$loss_phase$anchor == an & r$loss_phase$phase == ph]
+pct_dec <- r$loss_phase$pct_n[r$loss_phase$anchor == "rt" & r$loss_phase$phase == "decline"]
+om <- \(an, m) r$oracle_month$bias[r$oracle_month$anchor == an & format(r$oracle_month$month, "%Y-%m") == m]
+fs <- \(an, col) r$fs_ens[[col]][r$fs_ens$anchor == an]
+as <- r$anchor_shift
+fl <- r$failed |> arrange(a)
+n_fail_units <- r$n_units_all - r$n_complete_units
+cmu <- "CMU-TimeSeries"
+```
+
+Many more teams forecast hospital admissions than ED visits. If admission forecasts could be converted into ED forecasts, those teams' work could be used for the ED target too. Here we describe the simplest possible conversion and test how well it works.
+
+### 3.1 How the conversion works
+
+ED visits and admissions rise and fall together (Section 2.1), so we assume that **ED changes by the same proportion as admissions**. The conversion is applied separately to each state, each week:
+
+1. **Pick the anchor week.** This is the latest week that both data streams had published by the forecast deadline. It is almost always the week *before* the forecast's current week, so a forecast 0 weeks ahead targets the week after the anchor.
+2. **Scale the ED anchor by the admission forecast.** For each point of the admission forecast (its median and each of its upper and lower bounds), converted ED = ED in the anchor week × (forecast admissions ÷ admissions in the anchor week). For example, if the anchor week had 1,000 admissions and 4.0% of ED visits for flu, an admission median of 1,200 (a 20% rise) becomes an ED median of 4.8%.
+
+That is all: no settings are fitted, and the forecast's intervals come straight from the admission forecast's own intervals. Because every point of the forecast is converted the same way, the result is a complete ED forecast that can be scored like any submitted ED forecast. Scoring follows the FluSight ED evaluation: 27 weekly rounds, 49 jurisdictions (Missouri and Wyoming are excluded), 0–3 weeks ahead, scored with WIS (lower is better).
+
+**Real-time or final anchors.** The anchor week's numbers can be taken in two ways, and we compare both throughout:
+
+* **Real-time anchors:** the numbers as published by the forecast deadline. This is what a forecaster could actually have used.
+* **Final anchors:** the same week's numbers after all later revisions (the final data, 8 July 2026). This shows how well the conversion would work if the latest week were already complete.
+
+The anchor week is the most recently published week, so it is the most incomplete (Section 1). Its admissions were revised up by a median of `r f1(as$hosp, 0)`% and its ED value by `r f1(as$ed, 0)`%.
+
+**Reporting failures are not scored.** In `r nrow(fl)` anchor weeks, both in `r fl$location_name[1]` (weeks ending `r paste(as.integer(format(fl$a[1], "%d")), format(fl$a[1], "%B"))` and `r paste(as.integer(format(fl$a[2], "%d")), format(fl$a[2], "%B"))`), the first-reported admissions were under `r round(100 * r$failed_cut)`% of the final value: `r fl$H_a_rt[1]` and `r fl$H_a_rt[2]` admissions, later revised to `r fl$H_a_final[1]` and `r fl$H_a_final[2]`. These were failures in reporting rather than ordinary late data (the next-lowest first report was `r round(100 * r$next_lowest_ratio)`% of its final value), and with them every admission forecast becomes a several-fold rise in ED. We leave out the `r n_fail_units` forecast units (weeks × horizons) made from those anchors, for every model and for the submitted ED forecasts too. Section 3.3 shows the results with them included. In real-time use, a simple check (for example, flagging an anchor week far below the week before) would catch them.
+
+<details><summary>The formula</summary>
+
+For anchor week *a* and target week *a + d* (*d* = horizon + 1 in almost all cases), each quantile $\hat H_{a+d}$ of the admission forecast is converted to
+
+$$\widehat{ED}_{a+d} = (ED_a + c_E)\,\frac{\hat H_{a+d} + c_H}{H_a + c_H} - c_E$$
+
+where $ED_a$ and $H_a$ are the anchor week's values (real-time or final), and $c_E = 0.0001$ and $c_H = 1$ avoid dividing by zero.
+</details>
+
+### 3.2 What does a converted forecast look like?
+
+<div class="answer">
+**Short answer:** The converted admissions ensemble follows the submitted ED ensemble closely, and real-time and final anchors give nearly the same forecast in most weeks.
+</div>
+
+```{r conv-fig-example, fig.cap="**Figure 3.1. The FluSight admissions ensemble converted to ED with real-time anchors (orange) and final anchors (dashed black), and the FluSight ED ensemble as submitted (blue), 1 week ahead, in eight states.** Lines are forecast medians, bands are 95% prediction intervals (the final-anchor intervals are not shown), and dots are the observed values."}
+include_graphics(normalizePath("archive/figs/conv-example.png"))
+```
+
+* Around the peak, the converted forecast tends to overshoot (e.g., Illinois, Texas), because it inherits the timing of the admission forecast, and admissions lag ED slightly (Section 2.1).
+* In small states (Vermont), converted intervals are wider, because small admission counts make the admission forecast's relative uncertainty large.
+* Over all 49 jurisdictions, the converted ensemble's WIS is `r f1(fs("rt", "ratio"))` times the ED ensemble's with real-time anchors and `r f1(fs("final", "ratio"))` times with final anchors. Its 95% intervals contain the observed value about as often (`r f1(fs("rt", "cov95_conv"), 0)`% and `r f1(fs("final", "cov95_conv"), 0)`%, vs `r f1(fs("rt", "cov95_ed"), 0)`% for the ED ensemble).
+
+### 3.3 How much accuracy does conversion cost?
+
+<div class="answer">
+**Short answer:** Very little: about `r pc(geo[["rt"]])` for a typical team with real-time anchors and `r pc(geo[["final"]])` with final anchors, compared with the same team's own ED forecast. The order of teams is kept.
+</div>
+
+The cleanest test uses the teams that forecast both targets: we convert each team's admission forecast and compare it with the same team's own ED forecast, on the same weeks and states.
+
+```{r conv-fig-same, fig.cap="**Figure 3.2. Each team's own ED forecast (blue) and its converted admission forecast with real-time anchors (orange) and final anchors (hollow), scored on the ED target.** Relative WIS compares each forecast with the FluSight baseline (below 1 = better than the baseline). Percentages are the accuracy lost by converting with real-time / final anchors. Scored on the weeks and states all eight forecast, so values differ slightly from Figure 3.4."}
+include_graphics(normalizePath("archive/figs/conv-same-models.png"))
+```
+
+* **With final anchors, most teams lose only a few percent.** The largest loss is LosAlamos-ThinMint's (`r pc(pen("LosAlamos-ThinMint", "penalty_final"))`). ThinMint is the team that is relatively best at ED (Section 2.2), so it has the most ED-specific skill to lose. LosAlamos-DoSiDo's converted forecast was *better* than its own ED forecast with either anchor.
+* **Real-time anchors did slightly better than final anchors, but probably by luck.** A typical team loses `r pc(geo[["rt"]])` with real-time anchors and `r pc(geo[["final"]])` with final anchors. The anchor week's admissions are usually reported low, which pushes every converted forecast up. This season the teams' own ED forecasts tended to be too low, so the push partly cancelled that error, mostly around the peak (Section 3.4). We would not expect this to hold every season; the final-anchor loss is the better measure of what conversion itself costs.
+* **The two reporting failures matter a lot if they are scored.** Including the `r n_fail_units` forecast units made from the two `r fl$location_name[1]` anchors, a typical team loses `r pc(geo_a[["rt"]])` with real-time anchors (`r pc(geo_a[["final"]])` with final anchors), `r cmu` loses `r pc(pen_a(cmu))`, and the order of teams is largely lost (Kendall's τ = `r f1(r$val_tau_all)`).
+* **The intervals are about the right size.** Converted 95% intervals contained `r cov("rt")`% (real-time) and `r cov("final")`% (final) of observed values, against `r cov("native")`% for the teams' own ED forecasts.
+* **The order of teams is kept** (Kendall's τ = `r f1(r$val_tau[["rt"]])` with real-time anchors and `r f1(r$val_tau[["final"]])` with final anchors).
+
+### 3.4 Where is accuracy lost?
+
+<div class="answer">
+**Short answer:** Mostly in forecasts for the current week and after the peak. With real-time anchors, converted forecasts are more often **too high**, because the anchor week's admissions are reported low.
+</div>
+
+WIS adds up three parts: **dispersion** (how wide the forecast is), **overprediction** (how far the forecast sat above what happened) and **underprediction** (how far it sat below).
+
+```{r conv-fig-comp, fig.cap="**Figure 3.3. Forecast error split into its three parts, for each team's own ED forecast and its converted forecasts.** Scaled so each team's own ED forecast scores 100. (A) The three parts. (B) How much each part changed after converting, with real-time anchors (dark) and final anchors (light)."}
+include_graphics(normalizePath("archive/figs/conv-components.png"))
+```
+
+* **Dispersion rises for every team.** Converted forecasts carry the admission forecast's relative uncertainty, which is larger than ED's, especially in small states.
+* **Real-time anchors trade underprediction for overprediction.** When the anchor week's admissions are incomplete, the forecast's rise from the anchor looks too large, and so does the converted ED. Overprediction goes up on average, but underprediction, the largest part of the teams' own ED error, goes down by more. With final anchors, both stay close to the teams' own.
+* **When the accuracy is lost.** A typical team loses `r pc(lh("rt", 0))` 0 weeks ahead with real-time anchors (`r pc(lh("final", 0))` with final anchors), falling to `r pc(lh("rt", 3))` (`r pc(lh("final", 3))`) 3 weeks ahead. The current week depends most on the anchor, and a team's own ED forecast builds directly on the latest ED data. After each state's ED peak, which covers `r round(pct_dec)`% of forecasts, the loss is `r pc(lp("rt", "decline"))` (real-time) and `r pc(lp("final", "decline"))` (final); around the peak itself, converted forecasts had *less* error than the teams' own (`r f1(100 * (1 - lp("rt", "peak")), 0)`% less with real-time anchors, `r f1(100 * (1 - lp("final", "peak")), 0)`% less with final anchors).
+* **The ED:admissions ratio drifts during the season.** Even converting the *observed* admissions (a perfect admission forecast) with final anchors gives ED values that are `r abs(round(om("final", "2026-03")))`% too low in March and `r round(om("final", "2026-05"))`% too high in May: ED fell faster than admissions at the end of the season. This is a limit of any conversion that assumes the two move in proportion.
+
+### 3.5 Which admission-only teams look promising on ED?
+
+<div class="answer">
+**Short answer:** `r sum(conv_only$rwis < 1)` of `r nrow(conv_only)` models that forecast only admissions beat the ED baseline after conversion with real-time anchors, and the best rank among the top ED forecasters.
+</div>
+
+```{r conv-fig-board, out.width="80%", fig.cap="**Figure 3.4. ED leaderboard: teams' submitted ED forecasts (blue) and admission-only models after conversion with real-time anchors (orange).** Relative WIS on the ED target compared with the FluSight baseline (vertical line at 1); further left is better."}
+include_graphics(normalizePath("archive/figs/conv-leaderboard.png"))
+```
+
+* **The best converted models** (`r paste(head(conv_only$source_model, 3), collapse = ", ")`) rank alongside the top ED forecasters: `r conv_only$source_model[1]` is number `r top_conv_rank` of all models on the leaderboard, converted or not. Their teams are strong candidates to invite to forecast ED.
+* **Skill carries over.** A model's accuracy on admissions strongly predicts its accuracy after conversion (rank correlation ρ = `r f1(r$hosp_vs_conv_cor)` across `r r$n_conv_models` models).
+* **Caution:** how these teams would do with their own ED forecast is an extrapolation; Figure 3.2 shows that teams vary.
+
+### 3.6 Do converted forecasts improve the ED ensemble?
+
+<div class="answer">
+**Short answer:** No. None of the ways we tried improved the ED ensemble: every version had more error, although for some the difference is within the uncertainty.
+</div>
+
+```{r conv-fig-ens, out.width="85%", fig.cap="**Figure 3.5. Accuracy of ensembles that include converted forecasts, compared with the ED ensemble built only from submitted ED forecasts.** Values above 0 mean the ensemble with converted forecasts had more error. Real-time anchors unless stated."}
+include_graphics(normalizePath("archive/figs/conv-ensembles.png"))
+```
+
+* **Adding about 20 converted models to the ED ensemble** made it `r pc(e("Add converted models to the ED ensemble"))` worse with real-time anchors (95% CI `r pc(e("Add converted models to the ED ensemble", "lo"))` to `r pc(e("Add converted models to the ED ensemble", "hi"))`) and `r pc(e("Add converted models (final anchors)"))` worse with final anchors. The gentlest option, a 50/50 blend of the ED ensemble and a converted-admissions ensemble, was `r pc(e("Average the ED and converted ensembles 50/50"))` worse.
+* **Why:** each converted member is less accurate than a typical ED member, and they all share the same anchor and the same drift in the ED:admissions ratio, so they add little independent information.
+* **Recommendation:** use conversion to identify strong admission-only teams to invite to the ED target, and as a cross-check on the ED ensemble, but do not add converted forecasts to the operational ED ensemble.

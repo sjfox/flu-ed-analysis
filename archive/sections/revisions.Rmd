@@ -1,0 +1,135 @@
+```{r rev-setup, include=FALSE}
+R <- readRDS("data/revisions_results.rds")
+f1 <- \(x, d = 1) formatC(x, format = "f", digits = d)
+pct <- \(x, d = 0) paste0(f1(x, d), "%")
+ut <- \(k, t) R[[k]]$update_type_share$pct[R[[k]]$update_type_share$update_type == t]
+top_states <- \(k, n = 5) paste(head(R[[k]]$state_summ$location_name, n), collapse = ", ")
+tgt_name <- c(ed = "ED visits", hosp = "Hospital admissions")
+slope_vs <- \(k) R[[k]]$slopes_level_vs_base |> mutate(mod_name = str_remove(term, " - Baseline"))
+hp <- \(s, p, col) R$hosp_period[[col]][R$hosp_period$season == s & R$hosp_period$period == p]
+up30_states <- head(R$hosp_up30_states, 5) |> mutate(txt = paste0(location_name, " (", round(pct_up30), "%)")) |>
+  pull(txt) |> paste(collapse = ", ")
+```
+
+Each week CDC publishes new numbers for both FluSight targets, but not all records have arrived yet, so the newest week is incomplete. In later weeks CDC republishes that same week with more complete data. **A revision is the difference between the number first published (the *first report*) and the number in the latest release we have (the *final value*, 7 October 2026).** Revisions matter because forecasters build their forecasts on the first report.
+
+We ran the same analysis on both targets, for the states and DC except Missouri and Wyoming, which are excluded throughout this report. The national series still includes both states.
+
+* **ED visits (NSSP):** the percent of emergency-department visits that are for flu.
+* **Hospital admissions (NHSN):** the number of flu hospital admissions per week.
+
+Throughout, a revision is shown as a percent of the final value. **Revised up** means the first report was too low (sometimes called *backfill*); **revised down** means it was too high. A change counts as *little or no change* if it is within 5% of the final value, or no larger than a small fixed amount: 0.01 percentage points for ED visits and 5 admissions for hospital admissions. The fixed amount stops small numbers (for example a week with 8 admissions) from counting as revised when they change by a patient or two.
+
+### 1.1 How much do first reports change?
+
+<div class="answer">
+**Short answer:** Both targets are revised mostly **upward**, but admissions much more than ED visits. A typical ED first report was `r pct(R$ed$abs_diff_summary$median_rel, 1)` below its final value; a typical admissions first report was `r pct(R$hosp$abs_diff_summary$median_rel, 1)` below.
+</div>
+
+```{r rev-tab-overall}
+map_dfr(c("ed", "hosp"), \(k) tibble(
+  Target = tgt_name[k],
+  `First reports later changed` = pct(R[[k]]$any_change_pct),
+  `Typical revision (median, % of final)` = pct(R[[k]]$abs_diff_summary$median_rel, 1),
+  `1 in 10 revisions larger than` = pct(R[[k]]$abs_diff_summary$q90_rel),
+  `Revised up` = pct(ut(k, "backfill")),
+  `Little or no change` = pct(ut(k, "none or minor")),
+  `Revised down` = pct(ut(k, "backdrain"), 1),
+  `Typical revision, national total` = pct(R[[k]]$abs_diff_us$median_rel, 1)
+)) |>
+  pivot_longer(-Target, names_to = " ") |> pivot_wider(names_from = Target, values_from = value) |>
+  kable(caption = "Table 1.1. How much first reports changed, all states and weeks of the 2025–26 season. Little or no change: within 5% of the final value, or within 0.01 percentage points (ED) or 5 admissions.")
+```
+
+<p class="howto">How to read Figures 1.1 and 1.2. Bottom row (B): each week's first report (hollow circle) and final value (black dot), joined by a bar colored by the revision; orange means the first report was too low. Top row (A): how far the value still was from its final value at its 1st, 2nd and 3rd publication; the color fades as the missing records arrive.</p>
+
+```{r rev-fig-ed-examples, fig.cap="**Figure 1.1. ED visits: the United States and two example states.**"}
+include_graphics(normalizePath("archive/figs/rev-ed-examples.png"))
+```
+
+```{r rev-fig-hosp-examples, fig.cap=paste0("**Figure 1.2. Hospital admissions: the United States, ", R$examples$hosp[2], " (the most-revised state with more than 5 million people) and ", R$examples$hosp[3], " (a typical state).**")}
+include_graphics(normalizePath("archive/figs/rev-hosp-examples.png"))
+```
+
+* **ED:** the national number changes by only a few percent (typically `r pct(R$ed$abs_diff_us$median_rel, 1)`). Larger revisions are concentrated in particular states (Vermont), and most of the change arrives with the second publication.
+* **Admissions:** even the national total is revised up every week (typically by `r pct(R$hosp$abs_diff_us$median_rel, 0)`), and the largest revisions come at the epidemic peak, when accurate data matter most.
+
+### 1.2 Which states are affected?
+
+<div class="answer">
+**Short answer:** Revisions depend strongly on the state. For each target, a small group of states is revised up almost every week, while many others are barely revised. State size does not explain which states are affected.
+</div>
+
+<p class="howto">How to read Figures 1.3 and 1.4. Each row is a state and each column is a week. The color shows how far that week's first report was from its final value: gray = within 5% (or within 0.01 percentage points for ED, 5 admissions for hospital admissions), oranges = too low (darker = further), purples = too high, black = first published as zero and later filled in. States are sorted with the most revised at the top.</p>
+
+```{r rev-fig-ed-heat, fig.height=9, fig.cap="**Figure 1.3. ED visits: first report compared with final value, by state and week.** The blank column is a week whose first report is missing from the FluSight archive."}
+include_graphics(normalizePath("archive/figs/rev-ed-heatmap.png"))
+```
+
+```{r rev-fig-hosp-heat, fig.height=9, fig.cap="**Figure 1.4. Hospital admissions: first report compared with final value, by state and week.** Small states have few admissions, so a change of a few patients can be a large percentage."}
+include_graphics(normalizePath("archive/figs/rev-hosp-heatmap.png"))
+```
+
+* **ED visits:** the most-revised states were `r top_states("ed")`, with typical revisions of `r f1(R$ed$state_summ$median_abs_rel[5], 0)`–`r f1(R$ed$state_summ$median_abs_rel[1], 0)`%.
+* **Hospital admissions:** the most-revised states were `r top_states("hosp")`, with typical revisions of `r f1(R$hosp$state_summ$median_abs_rel[5], 0)`–`r f1(R$hosp$state_summ$median_abs_rel[1], 0)`%. More states are affected than for ED, and the colors are darker across the whole season.
+* **Large admission revisions happen in and out of flu season, but for different reasons.** Over the whole year (July 2025 to June 2026), `r pct(hp("2025-26", "off season", "pct_up30"))` of state-weeks in the off season (June–September) were revised up by more than 30%. These were mostly small counts: typically `r hp("2025-26", "off season", "added_up30")` admissions added to a week that ended at about `r hp("2025-26", "off season", "final_up30")`. In the flu season (November–March), fewer weeks were affected (`r pct(hp("2025-26", "in season", "pct_up30"))`), but the revisions were larger (typically `r round(hp("2025-26", "in season", "added_up30"))` admissions added to a week that ended at about `r round(hp("2025-26", "in season", "final_up30"))`) and concentrated in a few states. Among weeks with at least 50 admissions, the share revised up by more than 30% was highest in `r up30_states`. The 2024–25 season showed the same pattern (`r pct(hp("2024-25", "off season", "pct_up30"))` off season, `r pct(hp("2024-25", "in season", "pct_up30"))` in season).
+* **Size doesn't matter much.** The correlation between a state's population and its typical revision is ρ = `r f1(R$ed$cor_pop$estimate, 2)` for ED and ρ = `r f1(R$hosp$cor_pop$estimate, 2)` for admissions. Which states are revised most likely reflects how quickly their hospitals send in data.
+
+### 1.3 How long until the numbers settle?
+
+<div class="answer">
+**Short answer:** ED values settle quickly: `r pct(R$ed$stab_2wk_pct)` are within 5% of their final value (or the fixed amount above) by the second publication. Admissions take longer: `r pct(R$hosp$stab_2wk_pct)` by the second publication, and `r pct(R$hosp$stab_share$pct[R$hosp$stab_share$stable_cat == "6+ weeks"])` take six weeks or more.
+</div>
+
+```{r rev-fig-stab, out.width="85%", fig.cap="**Figure 1.5. Weeks until a value settles.** For each state-week, the number of publications until the value is within 5% of its final value (or within 0.01 percentage points for ED, 5 admissions for hospital admissions) and stays there. A value of 1 week means the first report was already that close."}
+include_graphics(normalizePath("archive/figs/rev-stabilization.png"))
+```
+
+### 1.4 Do revisions push forecasts too low?
+
+<div class="answer">
+**Short answer:** Yes, for both targets. Forecasts start from the latest first report, so when that number is later revised up a lot, the forecast tends to be too low by a similar amount.
+</div>
+
+Table 1.2 groups forecasts by how much the latest week of data (the one forecasters had just seen) was eventually revised. The *typical error* compares each forecast's median with what actually happened: −20% means the forecast was 20% below the final value. Forecasts for the current week and one week ahead from all models are included.
+
+```{r rev-tab-bias}
+bb <- \(k) R[[k]]$bias_by_bin |>
+  transmute(rev_bin, n = format(n, big.mark = ","), err = pct(med_err), below = pct(pct_below))
+left_join(bb("ed"), bb("hosp"), by = "rev_bin", suffix = c("_ed", "_hosp")) |>
+  transmute(`Eventual revision of the latest week` = rev_bin,
+            `ED: forecasts` = n_ed, `ED: typical error` = err_ed, `ED: % too low` = below_ed,
+            `Admissions: forecasts` = n_hosp, `Admissions: typical error` = err_hosp, `Admissions: % too low` = below_hosp) |>
+  kable(caption = "Table 1.2. Forecast error by the size of the latest week's eventual revision (current week and 1 week ahead, all models).")
+```
+
+* When the latest week barely changed, forecast medians were close to the truth (typical error about `r pct(R$ed$bias_by_bin$med_err[2])` for ED, `r pct(R$hosp$bias_by_bin$med_err[2])` for admissions).
+* When the latest week was later revised up by more than 30%, forecasts were typically `r f1(abs(R$ed$bias_by_bin$med_err[5]), 0)`% (ED) and `r f1(abs(R$hosp$bias_by_bin$med_err[5]), 0)`% (admissions) too low. Most of the shortfall in the data passes straight into the forecast.
+* Large upward revisions are much more common for admissions: `r format(R$hosp$bias_by_bin$n[5], big.mark = ",")` forecasts fall in the "more than 30%" row, compared with `r R$ed$bias_by_bin$n[5]` for ED.
+
+### 1.5 Which models are hurt most by revisions?
+
+<div class="answer">
+**Short answer:** For ED visits, most models are hurt by revisions about as much as the FluSight baseline; CU-ensemble, NEU-FluBcast and UGA-Copycat are hurt more and UGA-INFLAenza less. For admissions, every model is hurt somewhat **more** than the baseline.
+</div>
+
+**The approach.** In a given state and week, every model starts from the same first report. For each model, we measure how much its forecast score (WIS, lower is better; averaged over 0–3 weeks ahead) worsens as the revision of the latest week gets bigger. This is the model's *slope*. Comparing each model's slope with the FluSight baseline's tells us which models handle revisions better or worse. The baseline simply repeats the latest first report, so it makes no attempt to correct for revisions.
+
+**Why there are two comparisons.** Big revisions mostly happen near the flu peak, which is also when forecasts are hardest. The *raw comparison* (gray; the method from our Paraguay paper) mixes the two. The *fair comparison* (blue) compares weeks with the same amount of flu, so it isolates the effect of the revision itself.
+
+```{r rev-fig-models, fig.cap="**Figure 1.6. How much more (or less) each model is hurt by revisions than the FluSight baseline.** The vertical line at 0 is the baseline. Points to the right mean the model's score worsens faster than the baseline's as revisions grow. Lines are 95% confidence intervals; a line that crosses 0 means the model can't be distinguished from the baseline. Models are those in the hub's ED evaluation with near-complete forecasts."}
+include_graphics(normalizePath("archive/figs/rev-model-sensitivity.png"))
+```
+
+* **ED visits.** In the fair comparison, the ensemble, CMU-TimeSeries, both LANL models, NAU-vulPES and MOBS-EpyStrain can't be distinguished from the baseline. The large raw differences mostly disappear once flu activity is accounted for.
+* **Hospital admissions.** Every model's confidence interval sits to the right of 0: all models are hurt somewhat more by revisions than the baseline, by between `r f1(min(slope_vs("hosp")$estimate), 2)` and `r f1(max(slope_vs("hosp")$estimate), 2)` in slope. One possible explanation, which we have not tested, is that the baseline's wide, flat intervals happen to absorb a too-low starting point, while models that project the recent trend carry the too-low value forward. CU-ensemble and MOBS-EpyStrain are hurt the most.
+* **These are associations.** Within a state, revision size and flu activity move closely together (correlation `r f1(R$ed$cor_within, 2)` for ED, `r f1(R$hosp$cor_within, 2)` for admissions), so the fair comparison has limited information and wide intervals.
+
+<details><summary>Method details</summary>
+
+For model *m*, location *l* and forecast date *t*, with WIS averaged over horizons 0–3, *d* the absolute revision of the latest week (in units of the reporting resolution: 0.01 percentage points for ED, 1 admission for NHSN) and *L* the final value of that week:
+
+$$\log(\text{WIS}_{ltm}) = \alpha_{lm} + \beta_{lm}\,\log(1 + d_{lt}) + \gamma_{lm}\,\log(L_{lt} + \text{resolution}) + \varepsilon_{ltm}$$
+
+The raw comparison drops the γ term. A model's slope is its β averaged over locations; Figure 1.6 shows each model's slope minus the baseline's. Standard errors are clustered by location × forecast date, because all models face the same revision in a given state-week. ED forecasts are scored on the 49 jurisdictions plus the US; admission forecasts on the same 49 jurisdictions. Revisions are measured on the first report of each week (data through Saturday, published the following Wednesday, the day forecasts are due).
+</details>

@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Revision impact models</title>
+<meta name="claude:search" content="A methods note comparing two statistical approaches for measuring how data revisions affect flu forecast accuracy (WIS). It sets out each model's data, variables and equations with rendered math, a two-pipeline diagram, a side-by-side comparison table and a validation check against an exact answer. Reads like the methods section of a journal article.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Spectral:wght@500;600&family=Inter:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.css">
+<style>
+/* VOICE work: a methods note, calm and exact
+   IDEA the methods section of a journal article, with numbered equations and a schematic figure
+   PICTURE two pipelines side by side: one regression giving a slope vs. estimate kappa, shift, re-score
+   COLOUR white ground, ink #14110f, ultramarine #1d2bd8 for the estimated step, cool grey for computed steps
+   TYPE Spectral 500 headings + Inter text, KaTeX for math
+   LAYOUT one reading column (max 760px) with the figure and tables breaking wider to 1040px; phone stacks the pipelines */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#e9e8f2);--mute:light-dark(#5b5f6b,#a3a6b8);--rule:light-dark(#dfe1e7,#2a2c3d);--soft:light-dark(#f3f4f7,#161828);--acc:light-dark(#1d2bd8,#8f99ff);--accsoft:light-dark(#e8eafe,#1c2050)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16.5px/1.6 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.col{max-width:760px;margin:0 auto}
+.wide{max-width:1040px;margin:0 auto}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:500;letter-spacing:-.01em;text-wrap:balance}
+h1{font-size:clamp(32px,5vw,46px);line-height:1.08;margin:0 0 14px}
+h2{font-size:28px;line-height:1.15;margin:52px 0 10px;padding-top:18px;border-top:1px solid var(--rule)}
+h3{font-size:20px;line-height:1.25;margin:30px 0 6px}
+p{margin:0 0 14px}
+.lede{font-size:18.5px;color:var(--ink);max-width:68ch}
+.meta{color:var(--mute);font-size:14px;margin-top:6px}
+.nav{display:flex;flex-wrap:wrap;gap:6px 18px;margin:22px 0 0;font-size:14px}
+.nav a{color:var(--acc);text-decoration:none;border-bottom:1px solid transparent}
+.nav a:hover{border-color:var(--acc)}
+.pipes{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;margin-top:30px}
+.pipe{background:var(--soft);border:1px solid var(--rule);border-radius:10px;padding:18px}
+.pipe h3{margin:0 0 4px;font-size:19px}
+.pipe .sub{color:var(--mute);font-size:14px;margin-bottom:14px}
+.steps{display:flex;flex-direction:column;gap:0}
+.st{background:var(--bg);border:1px solid var(--rule);border-radius:8px;padding:10px 12px;font-size:14.5px;line-height:1.45}
+.st b{font-weight:600}
+.st.est{border-color:var(--acc);background:var(--accsoft)}
+.st.out{border-width:2px}
+.arr{height:22px;display:flex;justify-content:center;align-items:center;color:var(--mute);font-size:14px}
+.key{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:12px;font-size:13.5px;color:var(--mute)}
+.sw{display:inline-block;width:13px;height:13px;border-radius:3px;vertical-align:-2px;margin-right:6px;border:1px solid var(--rule);background:var(--bg)}
+.sw.est{border-color:var(--acc);background:var(--accsoft)}
+.eq{position:relative;margin:14px 0 18px;padding:10px 46px 10px 0;overflow-x:auto;overflow-y:hidden}
+.eq .n{position:absolute;right:0;top:50%;transform:translateY(-50%);color:var(--mute);font-size:14px}
+.tex{font-family:ui-monospace,monospace;font-size:13px;color:var(--mute)}
+.eq .katex-display{margin:0}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:6px 18px;margin:10px 0 18px}
+dt{font-weight:600}
+dd{margin:0}
+.scroll{overflow-x:auto;margin:12px 0 20px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid var(--rule)}
+th{font-weight:600;border-bottom:2px solid var(--ink)}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+tr.hl td{background:var(--accsoft)}
+.note{border-left:3px solid var(--acc);padding:4px 0 4px 14px;margin:18px 0;color:var(--ink)}
+.small{font-size:14px;color:var(--mute)}
+code{font-size:14px;background:var(--soft);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+@media(max-width:700px){.pipes{grid-template-columns:minmax(0,1fr)}dl{grid-template-columns:minmax(0,1fr)}dd{margin-bottom:8px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 5px}h2{font-size:24px}}
+</style>
+</head>
+<body>
+<header class="band">
+<div class="wide">
+<div class="col" style="margin:0">
+<h1>Two ways to measure what revisions cost a forecast</h1>
+<p class="lede">The report's original model estimates how fast log WIS rises with the size of a revision, and the slope is the result. The new approach estimates one number, how much of a reporting error carries into the forecast, then shifts each forecast by that amount and re-scores it.</p>
+<p class="meta">FluSight ED-visit forecasts, 2025–26 season. Code: <code>archive/R/10-revisions.R</code> (section 4) and <code>R/revision-impact.R</code>.</p>
+<nav class="nav" aria-label="Sections"><a href="#original">Original model</a><a href="#new">New approach</a><a href="#dropped">Dropped regression</a><a href="#compare">Comparison</a><a href="#check">Baseline check</a></nav>
+</div>
+<div class="pipes" role="img" aria-label="Two pipelines. Original: data, one regression, slope relative to baseline. New: data, pass-through regression giving kappa, shift forecasts, re-score, revision cost.">
+<div class="pipe">
+<h3>Original model</h3>
+<div class="sub">The estimate is a regression slope</div>
+<div class="steps">
+<div class="st"><b>Data</b> · WIS averaged over horizons 0–3, per model × location × forecast date</div>
+<div class="arr">↓</div>
+<div class="st est"><b>Regression</b> · log WIS on log(1 + |revision|), one slope per model × location, optional level control</div>
+<div class="arr">↓</div>
+<div class="st out"><b>Output</b> · average slope minus the baseline's slope</div>
+</div>
+</div>
+<div class="pipe">
+<h3>New approach</h3>
+<div class="sub">The estimate comes from re-scoring</div>
+<div class="steps">
+<div class="st"><b>Data</b> · each forecast's quantiles, by horizon, with its first-report error</div>
+<div class="arr">↓</div>
+<div class="st est"><b>Pass-through regression</b> · median error on reporting error → κ</div>
+<div class="arr">↓</div>
+<div class="st"><b>Shift</b> · move every quantile by κ × the reporting error</div>
+<div class="arr">↓</div>
+<div class="st out"><b>Re-score and sum</b> · share of total WIS due to revisions</div>
+</div>
+</div>
+</div>
+<div class="key"><span><span class="sw est"></span>estimated by regression</span><span><span class="sw"></span>computed directly</span></div>
+</div>
+</header>
+
+<main class="band" style="padding-top:0">
+<div class="col">
+
+<h2 id="original">1. Original report model</h2>
+<p>One regression per model and location relates forecast error to revision size. It answers: is model <i>m</i> hurt more by revisions than the baseline?</p>
+<dl>
+<dt>Unit</dt><dd>Model <i>m</i> × location <i>l</i> × forecast date <i>t</i>. 47 states plus the US (Missouri and Wyoming excluded), 11 models.</dd>
+<dt>Outcome</dt><dd>Log of WIS averaged over horizons 0–3, in % of ED visits. Rows need all four horizons and WIS &gt; 0.</dd>
+<dt>Revision week</dt><dd>Week <i>t</i> − 7, the latest week the forecaster saw.</dd>
+</dl>
+<div class="eq"><div class="m" data-d>\overline{\mathrm{WIS}}_{mlt} = \frac{1}{4}\sum_{h=0}^{3}\mathrm{WIS}_{mlth}</div><span class="n">(1)</span></div>
+<p>The revision <i>d</i> is in percentage points and is counted in steps of the reporting resolution, 0.01 pp. Level is the week's final value.</p>
+<div class="eq"><div class="m" data-d>d_{lt} = Y^{\text{final}}_{l,t-7} - Y^{\text{first}}_{l,t-7}, \qquad x_{lt} = \log\!\left(1 + \frac{|d_{lt}|}{0.01}\right), \qquad z_{lt} = \log\!\left(Y^{\text{final}}_{l,t-7} + 0.01\right)</div><span class="n">(2)</span></div>
+<p>The model is OLS and fully interacted: every model × location pair has its own intercept, slope and level coefficient. That is the same as a separate small regression for each pair.</p>
+<div class="eq"><div class="m" data-d>\log \overline{\mathrm{WIS}}_{mlt} = \alpha_{ml} + \beta_{ml}\, x_{lt} + \gamma_{ml}\, z_{lt} + \varepsilon_{mlt}</div><span class="n">(3)</span></div>
+<p>In R: <code>lwis ~ mod:location + ldiff:mod:location + llevel:mod:location - 1</code>. The raw version drops <span class="m">\gamma_{ml} z_{lt}</span>.</p>
+<h3>What is reported</h3>
+<p>Each model's slope is averaged over locations and compared with the baseline's. This is a linear contrast <span class="m">w^\top \hat b</span> of the coefficients.</p>
+<div class="eq"><div class="m" data-d>\Delta_m = \bar\beta_m - \bar\beta_{\text{base}}, \qquad \bar\beta_m = \frac{1}{L}\sum_{l}\hat\beta_{ml}, \qquad \widehat{\operatorname{Var}}(\Delta_m) = w^\top \hat V_{\text{CL}}\, w</div><span class="n">(4)</span></div>
+<p><span class="m">\hat V_{\text{CL}}</span> is clustered by location × forecast date with the HC1-style small-sample factor. All models face the same revision in a given state-week. The 95% CI is <span class="m">\Delta_m \pm 1.96\,\mathrm{SE}</span>.</p>
+<p class="note">The slope says how log WIS moves with revision size. It contains no counterfactual forecast, so it cannot say how much of the error revisions caused.</p>
+
+<h2 id="new">2. New approach</h2>
+<p>Each forecast is compared with the same forecast moved to where it would have started had the first report been right. A regression is used only to estimate how far "moved" is.</p>
+<dl>
+<dt>Unit</dt><dd>Model × state × forecast date × horizon <i>h</i> ∈ {0, 1, 2, 3}, run for each horizon separately. 47 states (no US), 26 forecast dates, 1,274 forecasts per horizon, ensemble and baseline.</dd>
+<dt>Scale</dt><dd>Proportions of ED visits, with 0.0001 added inside every log.</dd>
+</dl>
+<h3>Variables</h3>
+<div class="eq"><div class="m" data-d>r_1 = \log\frac{Y^{\text{final}}_{l,t-7}}{Y^{\text{first}}_{l,t-7}}, \qquad r_2 = \log\frac{Y^{\text{final}}_{l,t-14}}{Y^{\text{2nd}}_{l,t-14}}</div><span class="n">(5)</span></div>
+<p><span class="m">r_1</span> is the first report's error for the latest week; positive means the report was too low. <span class="m">r_2</span> is the error in the week before, as shown in the same release.</p>
+<div class="eq"><div class="m" data-d>\text{level} = \log Y^{\text{final}}_{l,t-7}, \qquad g^{\text{past}} = \log\frac{Y^{\text{final}}_{l,t-7}}{Y^{\text{final}}_{l,t-14}}, \qquad g^{\text{fut}} = \log\frac{Y^{\text{final}}_{l,t+7h}}{Y^{\text{final}}_{l,t-7}}</div><span class="n">(6)</span></div>
+<p>These three controls describe the true epidemic: how much flu, its recent trend and where it actually went. The outcome for step 1 is the median's signed error:</p>
+<div class="eq"><div class="m" data-d>\text{err}_{lth} = \log\frac{\hat q^{\,0.5}_{lth}}{Y^{\text{final}}_{l,t+7h}}</div><span class="n">(7)</span></div>
+
+<h3>Step 1: pass-through regression (the only estimated part)</h3>
+<p>OLS for each horizon and model, with state fixed effects <span class="m">\delta_l</span> and natural splines <span class="m">f_k</span> with 3 degrees of freedom:</p>
+<div class="eq"><div class="m" data-d>\text{err}_{lth} = \delta_l + \theta_1 r_1 + \theta_2 r_2 + f_1(\text{level}) + f_2(g^{\text{past}}) + f_3(g^{\text{fut}}) + \varepsilon_{lth}, \qquad \kappa_h = -\hat\theta_1</div><span class="n">(8)</span></div>
+<p>Why it isolates the starting error: the median's error is roughly the error in where it started plus the error in its trend.</p>
+<div class="eq"><div class="m" data-d>\text{err} \approx \underbrace{-\kappa\, r_1}_{\text{starting point}} + \underbrace{\big(\text{forecast growth} - g^{\text{fut}}\big)}_{\text{trend}}</div><span class="n">(9)</span></div>
+<p>Controlling for <span class="m">g^{\text{fut}}</span> absorbs most of the trend term, so <span class="m">\hat\theta_1</span> measures how much of the starting error survives into the forecast.</p>
+<div class="scroll"><table>
+<thead><tr><th>Horizon</th><th class="num">κ, ensemble</th><th class="num">95% interval</th><th class="num">κ, baseline</th></tr></thead>
+<tbody>
+<tr><td>0 (current week)</td><td class="num">0.65</td><td class="num">0.63 to 1.07</td><td class="num">1.00</td></tr>
+<tr><td>1</td><td class="num">0.95</td><td class="num">0.78 to 1.02</td><td class="num">1.00</td></tr>
+<tr><td>2</td><td class="num">0.95</td><td class="num">0.89 to 1.17</td><td class="num">1.00</td></tr>
+<tr><td>3</td><td class="num">0.91</td><td class="num">0.84 to 1.25</td><td class="num">1.00</td></tr>
+</tbody></table></div>
+<p>The baseline's κ is 1 by construction, since its median is the latest first report, and the regression recovers 1.00. <span class="m">\hat\theta_2</span> is about 0, so <span class="m">r_2</span> is not used in step 2.</p>
+
+<h3>Step 2: counterfactual forecast</h3>
+<p>All 23 quantiles <span class="m">q^{\tau}</span> move together. For the ensemble the shift is multiplicative. For the baseline it is exact and additive, because the baseline is built as last value plus past changes.</p>
+<div class="eq"><div class="m" data-d>\tilde q^{\,\tau}_{\text{ens}} = q^{\tau}\, e^{\kappa_h r_1}, \qquad \tilde q^{\,\tau}_{\text{base}} = \max\!\left\{q^{\tau} + \big(Y^{\text{final}}_{l,t-7} - Y^{\text{first}}_{l,t-7}\big),\ 0\right\}</div><span class="n">(10)</span></div>
+
+<h3>Step 3: re-score and sum</h3>
+<p>Both versions are scored against final data with <code>scoringutils</code>; the actual forecasts' scores match the hub's to within 10⁻⁸. The cost is computed by horizon, by phase (rising if <span class="m">g^{\text{fut}} &gt; 0</span>, else falling) and pooled:</p>
+<div class="eq"><div class="m" data-d>\text{cost} = 1 - \frac{\sum \mathrm{WIS}\!\left(\tilde q,\ Y^{\text{final}}\right)}{\sum \mathrm{WIS}\!\left(q,\ Y^{\text{final}}\right)}</div><span class="n">(11)</span></div>
+
+<h3>Uncertainty</h3>
+<p><b>By horizon:</b> cluster bootstrap over forecast dates, 500 replicates, re-estimating κ in each. To keep it fast, counterfactual WIS is pre-computed on a κ grid from 0 to 1.5 in steps of 0.05 and interpolated linearly. Intervals are percentiles.</p>
+<p><b>Pooled season interval</b> (−3.9% to +2.5%): 2,000 resamples of forecast dates with κ held fixed. It leaves out κ uncertainty, so it is somewhat too narrow. The net stays between −0.6% and +0.1% for any κ from 0.5 to 1, so the omitted part is small.</p>
+
+<h2 id="dropped">3. The regression that was dropped</h2>
+<p>Before settling on re-scoring, I fit log WIS directly, with splines <span class="m">s_k</span> on the reporting errors and the same controls, and predicted WIS at zero error. Versions with <span class="m">r_1 \times g^{\text{fut}}</span> interactions were also tried.</p>
+<div class="eq"><div class="m" data-d>\log \mathrm{WIS}_{lth} = \delta_l + s_1(r_1) + s_2(r_2) + f_1(\text{level}) + f_2(g^{\text{past}}) + f_3(g^{\text{fut}}) + \varepsilon, \qquad \text{cost} = 1 - \frac{\sum \mathrm{WIS}\, e^{\hat m(r=0) - \hat m(r)}}{\sum \mathrm{WIS}}</div><span class="n">(12)</span></div>
+<p>Every version got the baseline's exact cost wrong, by sign at short horizons (for example +8.5% against a true −2.0% at horizon 0), so it is not used.</p>
+
+<h2 id="compare">4. Side by side</h2>
+<div class="scroll"><table>
+<thead><tr><th></th><th>Original model</th><th>New approach</th></tr></thead>
+<tbody>
+<tr><td><b>Question</b></td><td>Is model <i>m</i> hurt more by revisions than the baseline?</td><td>How much of the ensemble's WIS is due to revisions?</td></tr>
+<tr><td><b>Revision measure</b></td><td><span class="m">\log(1 + |d|/0.01)</span>, always ≥ 0</td><td>Signed % error <span class="m">r_1</span></td></tr>
+<tr><td><b>Regression role</b></td><td>The slope is the result</td><td>Estimates κ only</td></tr>
+<tr><td><b>Outcome</b></td><td>log WIS, horizons averaged</td><td>Median error (step 1); WIS by re-scoring</td></tr>
+<tr><td><b>Controls</b></td><td>Location intercepts; final level (adjusted)</td><td>State effects; level, past and future growth (splines)</td></tr>
+<tr><td><b>Can revisions help?</b></td><td>No: one slope per state, same sign for any direction</td><td>Yes: depends on where flu went next</td></tr>
+<tr><td><b>Checked against</b></td><td>Nothing with a known answer</td><td>Baseline's exact counterfactual</td></tr>
+</tbody></table></div>
+
+<h2 id="check">5. Can the original model give an impact?</h2>
+<p>Mechanically, yes: predict WIS with <span class="m">|d| = 0</span>. It fails against the baseline, whose true cost is known exactly.</p>
+<div class="eq"><div class="m" data-d>\text{implied cost} = 1 - \frac{\sum \overline{\mathrm{WIS}}_{mlt}\; e^{-\hat\beta_{ml}\, x_{lt}}}{\sum \overline{\mathrm{WIS}}_{mlt}}</div><span class="n">(13)</span></div>
+<div class="scroll"><table>
+<thead><tr><th>Version of the original model</th><th class="num">Baseline, implied</th><th class="num">Baseline, true</th><th class="num">Ensemble, implied</th><th class="num">Ensemble, new method</th></tr></thead>
+<tbody>
+<tr><td>Raw (no level control)</td><td class="num">+68.8%</td><td class="num">−2.7%</td><td class="num">+79.4%</td><td class="num">−0.4%</td></tr>
+<tr><td>Level-adjusted, average slope</td><td class="num">−0.9%</td><td class="num">−2.7%</td><td class="num">−8.6%</td><td class="num">−0.4%</td></tr>
+<tr><td>Level-adjusted, per-state slopes</td><td class="num">−181%</td><td class="num">−2.7%</td><td class="num">−841%</td><td class="num">−0.4%</td></tr>
+</tbody></table></div>
+<p>The raw slope mostly measures flu level: level explains 68% of the within-state variation in <span class="m">x</span>, so setting the revision to zero amounts to imagining the off-season. Once level is controlled, little revision variation is left. Per-state slopes range from −2 to +2, and exponentiating them gives absurd totals. The original model remains a fair way to <i>rank</i> models' sensitivity relative to the baseline.</p>
+<p class="small">The new approach assumes the whole forecast distribution moves together, one κ per horizon, and that only the latest week's error matters. It covers one season.</p>
+</div>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/KaTeX/0.16.9/katex.min.js"></script>
+<script>
+{
+  const els = document.querySelectorAll('.m');
+  if (window.katex) {
+    els.forEach(el => {
+      const tex = el.textContent;
+      try { katex.render(tex, el, {displayMode: el.hasAttribute('data-d'), throwOnError: false}); }
+      catch (e) { el.classList.add('tex'); }
+    });
+  } else {
+    els.forEach(el => el.classList.add('tex'));
+  }
+}
+</script>
+</body>
+</html>

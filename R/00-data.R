@@ -1,11 +1,10 @@
-# Shared data inputs for all three parts (2025-26 FluSight season).
+# Data inputs for the manuscript figures (2025-26 FluSight season).
 #
 # Steps
 #   1. ED (NSSP) vintages and revisions        -> ed_vintages.csv, ed_revisions.csv
-#   2. Score ED forecasts against final data   -> ed_wis.csv, ed_forecasts_quantiles.csv (medians)
+#   2. ED forecast medians (Fig 3, Fig S2)     -> ed_forecasts_quantiles.csv
 #   3. Dual-target (ED + NHSN) inputs          -> fc_both.parquet, truth_final.csv,
-#                                                 hosp_vintages.csv, model_meta.csv,
-#                                                 locations_eval.csv
+#                                                 hosp_vintages.csv, locations_eval.csv
 #   4. Location table                          -> locations.csv
 # All outputs go to data/. This is the only script that reads the FluSight hub: by default
 # a clone next to this repo (../FluSight-forecast-hub), or the folder in $FLUSIGHT_HUB.
@@ -14,7 +13,6 @@
 suppressPackageStartupMessages({
     library(tidyverse)
     library(arrow)
-    library(scoringutils)
 })
 
 hub <- Sys.getenv("FLUSIGHT_HUB", "../FluSight-forecast-hub")
@@ -23,10 +21,10 @@ if (!dir.exists(file.path(hub, "model-output")))
          "next to this repo, or set FLUSIGHT_HUB to its folder.")
 last_release <- as.Date("2026-10-07")   # latest data release used (hub commit 189bba74)
 out_dir <- "data"
+dir.create(out_dir, showWarnings = FALSE)
 write_csv(read_csv(file.path(hub, "auxiliary-data/locations.csv"), show_col_types = FALSE,
                    col_types = cols(location = "c")),
           file.path(out_dir, "locations.csv"))
-dir.create(out_dir, showWarnings = FALSE)
 
 # =====================================================================================
 # 1. ED vintage history and revisions relative to the final value
@@ -105,19 +103,13 @@ local({
 })
 
 # =====================================================================================
-# 2. Score ED forecasts ("wk inc flu prop ed visits") for the models in the hub's
-#    season ED WIS report against the final data
+# 2. ED forecast medians, scored against the latest ED release, for the models in Fig 3
+#    and Fig S2
 # =====================================================================================
 local({
 
-    models <- c(
-        "FluSight-baseline", "FluSight-ensemble",
-        "CFA_Pyrenew-Pyrenew_E_Flu", "CFA_Pyrenew-Pyrenew_HE_Flu", "CMU-TimeSeries",
-        "CU-ensemble", "DMAPRIME-HYB", "LosAlamos-DoSiDo", "LosAlamos-ThinMint",
-        "MOBS-EpyStrain_Flu", "MetroCast-ensemble", "NAU-vulPES", "NEU_ISI-FluBcast",
-        "UGA_flucast-Copycat", "UGA_flucast-INFLAenza", "UGuelph-CompositeCurve"
-    )
-
+    models <- c("FluSight-ensemble", "FluSight-baseline", "UGA_flucast-INFLAenza", "NAU-vulPES",
+                "CMU-TimeSeries", "LosAlamos-ThinMint", "UGA_flucast-Copycat", "LosAlamos-DoSiDo")
     rounds <- seq(as.Date("2025-11-22"), as.Date("2026-05-30"), by = 7)
 
     read_round <- function(path) {
@@ -128,42 +120,29 @@ local({
             mutate(location = as.character(location), output_type_id = as.character(output_type_id),
                    reference_date = as.Date(reference_date), target_end_date = as.Date(target_end_date)) |>
             filter(target == "wk inc flu prop ed visits", output_type == "quantile") |>
+            filter(as.numeric(output_type_id) == 0.5) |>
             transmute(reference_date, target_end_date, location, horizon = as.integer(horizon),
-                      quantile_level = as.numeric(output_type_id), predicted = as.numeric(value))
+                      q0.5 = as.numeric(value))
     }
-
     fc <- map_dfr(models, \(m) {
         files <- list.files(file.path(hub, "model-output", m), full.names = TRUE)
         files <- files[as.Date(str_sub(basename(files), 1, 10)) %in% rounds]
         map_dfr(files, read_round) |> mutate(model = m)
     })
-
     final <- read_csv("data/ed_vintages.csv", show_col_types = FALSE, col_types = cols(location = "c")) |>
         filter(as_of == max(as_of)) |>
         select(target_end_date, location, observed = value)
-
-    fc_obs <- fc |>
+    fc |>
         inner_join(final, by = c("target_end_date", "location")) |>
-        filter(location != "29")   # Missouri: no ED data until June 2026
-
-    scores <- fc_obs |>
-        as_forecast_quantile(forecast_unit = c("model", "reference_date", "target_end_date",
-                                               "location", "horizon")) |>
-        score(metrics = list(wis = wis)) |>
-        as_tibble()
-
-    # forecast medians (for the error-by-revision table)
-    q_summ <- fc_obs |> filter(quantile_level == 0.5) |> select(-quantile_level) |> rename(q0.5 = predicted)
-
-    write_csv(scores, "data/ed_wis.csv")
-    write_csv(q_summ, "data/ed_forecasts_quantiles.csv")
-
+        filter(!location %in% c("29", "56")) |>   # Missouri and Wyoming are excluded from the evaluation
+        relocate(model) |>
+        write_csv("data/ed_forecasts_quantiles.csv")
 })
 
 # =====================================================================================
-# 3. Inputs for Parts 2 and 3:
+# 3. Inputs for Figs 1, 2 and S1:
 #    quantile forecasts for both targets (all models, horizons 0-3, 49 evaluation
-#    jurisdictions), final truth (as_of 2026-07-08), real-time NHSN vintages, metadata
+#    jurisdictions), final truth (as_of 2026-07-08), real-time NHSN vintages
 # =====================================================================================
 local({
 
@@ -256,18 +235,4 @@ local({
     write_csv(hosp_vint, file.path(out_dir, "hosp_vintages.csv"))
     message("NHSN vintages (as_of): ", paste(sort(unique(hosp_vint$as_of)), collapse = ", "))
 
-    # ---- model metadata ------------------------------------------------------------
-    meta_files <- list.files(file.path(hub, "model-metadata"), "\\.ya?ml$", full.names = TRUE)
-    # a few metadata files are not valid YAML, so pull the top-level fields by regex
-    meta_field <- function(lines, key) {
-        l <- str_subset(lines, paste0("^", key, ":"))
-        if (length(l) == 0) return(NA_character_)
-        str_trim(str_remove_all(str_remove(l[1], paste0("^", key, ":")), "^\\s*[\"']|[\"']\\s*$"))
-    }
-    meta <- map_dfr(meta_files, \(f) {
-        lines <- suppressWarnings(readLines(f, warn = FALSE))
-        tibble(model = str_remove(basename(f), "\\.ya?ml$"),
-               designated_model = tolower(meta_field(lines, "designated_model")) == "true")
-    })
-    write_csv(meta, file.path(out_dir, "model_meta.csv"))
 })
