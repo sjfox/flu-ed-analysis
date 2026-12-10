@@ -36,7 +36,7 @@ From the repo folder:
 
 ```bash
 Rscript run_all.R               # data, then every figure
-Rscript run_all.R fig2          # one or more steps: data, fig1, fig2, fig3
+Rscript run_all.R fig2          # one or more steps: data, fig1, fig2, fig3, fig3wis
 ```
 
 Each script runs in its own R session and writes its log to `logs/`; the numbers behind
@@ -51,6 +51,7 @@ are independent of each other.
 | `R/fig1-datasets.R` | Figure 1: the two datasets (revisions, lead-lag, peak timing, stabilization) | `figs/fig1-datasets.png` |
 | `R/fig2-conversion.R` | Figure 2 and Figure S1: skill on both targets and the ED leaderboard with converted admission forecasts (natural and log scale; panel B is scored without two Alabama reporting-failure rounds) | `figs/fig2-conversion.png`, `figs/figS1-skill-log-scale.png` |
 | `R/fig3-underprediction.R` | Figure 3 and Figure S2: revisions and underprediction (logistic regression, ensemble and the other 7 models) | `figs/fig3-underprediction.png`, `figs/figS2-underprediction-by-model.png` |
+| `R/fig3-wis-revision.R` | Under review as an alternative to Figure 3: regression of log WIS on the relative size of the latest week's revision, with one shared slope and with separate slopes for rising and falling weeks (ensemble and baseline). No figure yet | coefficients and WIS shares printed to `logs/fig3-wis-revision.log` |
 
 ## Data notes
 

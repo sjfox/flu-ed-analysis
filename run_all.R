@@ -8,7 +8,8 @@
 # The earlier exploratory analysis and report are in archive/ (see archive/README.md).
 
 steps <- c(data = "R/00-data.R", fig1 = "R/fig1-datasets.R",
-           fig2 = "R/fig2-conversion.R", fig3 = "R/fig3-underprediction.R")
+           fig2 = "R/fig2-conversion.R", fig3 = "R/fig3-underprediction.R",
+           fig3wis = "R/fig3-wis-revision.R")   # model results only, for choosing Fig 3's model
 
 args <- commandArgs(trailingOnly = TRUE)
 bad <- setdiff(args, names(steps))
