@@ -2,11 +2,12 @@
 #   A-B  National first reports vs final values, with each week's revision underneath
 #   C    Lead-lag: correlation of the weekly values by shift (mean and IQR across jurisdictions)
 #   D    Peak timing: weeks by which the ED peak precedes the admissions peak
-#   E    Weeks until a state-week's value settles (within 5% of final, or the floor, and stays)
-#   F    Typical (median) revision of the first report, by jurisdiction
+#   E    Typical (mean) revision of the first report, by jurisdiction
+#   F    Weeks until a state-week's value settles (within 5% of final, or the floor, and stays)
 # In A-B the dotted line is the 5% stability threshold;
 # D marks the national peak timing.
-# Requires R/00-data.R. Output: figs/fig1-datasets.png
+# Requires R/00-data.R. Outputs: figs/fig1-datasets.png, figs/figS4-early-admits-peak.png
+#   (S4: the jurisdictions whose admissions peak 6+ weeks before ED visits)
 
 source("R/01-style.R")
 
@@ -141,21 +142,39 @@ f1b <- nat_panel("NHSN (admissions)", "Weekly hospital admissions")
 
 # lead-lag on the raw scale: median correlation (and IQR across jurisdictions) by shift
 ll <- lead_lag |> group_by(lag) |>
-    summarize(avg = mean(r), lo = quantile(r, 0.25), hi = quantile(r, 0.75), .groups = "drop")
+    summarize(avg = mean(r), lo = quantile(r, 0.025), hi = quantile(r, 0.975), .groups = "drop")
+# which source is ahead, coloured as in A-B: ED to the right of 0, admissions to the left
+# (the same-week column, -0.5 to 0.5, is left unshaded)
+ed_col <- ds_colors[["NSSP (ED visits)"]]; adm_col <- ds_colors[["NHSN (admissions)"]]
+lead_shade <- \(xmin, xmax) list(
+    annotate("rect", xmin = 0.5, xmax = xmax, ymin = -Inf, ymax = Inf, fill = ed_col, alpha = 0.10),
+    annotate("rect", xmin = xmin, xmax = -0.5, ymin = -Inf, ymax = Inf, fill = adm_col, alpha = 0.10))
 f1c <- ggplot(ll, aes(lag, avg)) +
+    lead_shade(-Inf, Inf) +
+    annotate("text", x = -4.3, y = 1, hjust = 0, vjust = 1, label = "Admits lead",
+             colour = adm_col, fontface = "bold", size = 4) +
+    annotate("text", x = 4.3, y = 1, hjust = 1, vjust = 1, label = "ED leads",
+             colour = ed_col, fontface = "bold", size = 4) +
     geom_vline(xintercept = 0, colour = "grey70") +
     geom_ribbon(aes(ymin = lo, ymax = hi), alpha = 0.2, fill = "grey40") +
     geom_line(linewidth = 0.9, colour = "grey15") + geom_point(size = 2.2, colour = "grey15") +
-    scale_x_continuous(breaks = -4:4) +
-    scale_y_continuous(limits = c(0, 1)) +
+    scale_x_continuous(breaks = -4:4, expand = c(0, 0)) +
+    coord_cartesian(xlim = c(-4.4, 4.4)) +
+    scale_y_continuous(limits = c(-0.05, 1)) +
     labs(x = "Weeks % ED leads admits", y = "Correlation") +
     grid_y
 
 # peak timing: admissions peak week minus ED peak week, every jurisdiction
-pk <- peak_timing |> count(peak_diff)
+pk <- peak_timing |> count(peak_diff) |>
+    mutate(first = case_when(peak_diff > 0 ~ "ED peaks first", peak_diff < 0 ~ "Admits peak first",
+                             TRUE ~ "Same week"))
 f1d <- ggplot(pk, aes(peak_diff, n)) +
+    lead_shade(-Inf, Inf) +
     geom_vline(xintercept = 0, colour = "grey70") +
-    geom_col(width = 0.7, fill = "grey35") +
+    geom_col(aes(fill = first), width = 0.7) +
+    scale_fill_manual(values = c("ED peaks first" = ed_col, "Admits peak first" = adm_col,
+                                 "Same week" = "grey35"),
+                      breaks = c("ED peaks first", "Admits peak first", "Same week")) +
     geom_text(aes(label = n), vjust = -0.4, size = 4.2) +
     geom_point(data = pk |> filter(peak_diff == peak_timing_us$peak_diff), aes(y = n + 0.18 * max(pk$n)),
                shape = 25, size = 3.2, fill = "black") +
@@ -164,7 +183,8 @@ f1d <- ggplot(pk, aes(peak_diff, n)) +
     scale_x_continuous(breaks = seq(min(pk$peak_diff), max(pk$peak_diff))) +
     scale_y_continuous(expand = expansion(c(0, 0.05)), limits = c(0, 1.32 * max(pk$n))) +
     labs(x = "Weeks % ED peaks before admits", y = "Jurisdictions") +
-    grid_y
+    grid_y + theme(legend.position = c(0.03, 0.85), legend.text = element_text(size = 11),
+                   legend.key.size = unit(0.9, "lines"))
 
 # weeks until values settle
 stab_pct <- stab |>
@@ -195,7 +215,38 @@ f1f <- ggplot(box, aes(dataset, mean_abs_rel, colour = dataset)) +
 
 fig1 <- plot_grid(
     plot_grid(f1a, f1b, nrow = 1, labels = c("A", "B"), label_size = 18),
-    plot_grid(f1c, f1d, f1e, f1f, nrow = 1, labels = c("C", "D", "E", "F"), label_size = 18,
-              rel_widths = c(1, 1, 1.2, 0.8)),
+    plot_grid(f1c, f1d, f1f, f1e, nrow = 1, labels = c("C", "D", "E", "F"), label_size = 18,
+              rel_widths = c(1, 1, 0.8, 1.2)),
     ncol = 1, rel_heights = c(1.3, 1))
 save_fig(fig1, "fig1-datasets.png", 12, 8)
+
+# =====================================================================================
+# Supplementary figure: jurisdictions whose admissions peak 6+ weeks before ED visits
+# =====================================================================================
+early <- peak_timing |> filter(peak_diff <= -6) |>
+    left_join(locs |> select(location, location_name), by = "location")
+ds_lab <- c(ed = "ED visits (%)", hosp = "Weekly admissions")
+early_d <- in_season |>
+    filter(location %in% early$location) |>
+    left_join(early |> select(location, location_name), by = "location") |>
+    mutate(series = factor(ds_lab[target], ds_lab),
+           observed = if_else(target == "ed", 100 * observed, observed))   # ED as a percentage
+early_pk <- early |>
+    pivot_longer(c(peak_ed, peak_hosp), names_to = "target", names_prefix = "peak_",
+                 values_to = "peak_week") |>
+    mutate(series = factor(ds_lab[target], ds_lab),
+           panel = sprintf("%s (admits peak %d weeks first)", location_name, -peak_diff))
+early_d <- early_d |> left_join(early_pk |> distinct(location, panel), by = "location")
+tgt_colors <- setNames(unname(ds_colors), ds_lab)
+
+figS4 <- ggplot(early_d, aes(target_end_date, observed, colour = series)) +
+    geom_vline(data = early_pk, aes(xintercept = peak_week, colour = series),
+               linetype = "dashed", linewidth = 0.5) +
+    geom_line(linewidth = 0.7) + geom_point(size = 1.6) +
+    facet_grid(series ~ panel, scales = "free_y", switch = "y") +
+    scale_colour_manual(values = tgt_colors, guide = "none") +
+    scale_x_date(date_labels = "%b", date_breaks = "1 month") +
+    scale_y_continuous(limits = c(0, NA), expand = expansion(c(0, 0.05))) +
+    labs(x = NULL, y = NULL) +
+    grid_y + theme(strip.placement = "outside", panel.spacing = unit(1, "lines"))
+save_fig(figS4, "figS4-early-admits-peak.png", 11, 6)
