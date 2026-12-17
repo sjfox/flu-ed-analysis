@@ -25,7 +25,7 @@ cor_by_loc <- in_season |>
     summarize(r = cor(ed, hosp, use = "complete.obs"), n_weeks = sum(!is.na(ed) & !is.na(hosp)),
               .groups = "drop")
 
-# mean across jurisdictions (as plotted in Figure 1C) with the 2.5% and 97.5% empirical
+# mean across jurisdictions (as plotted in Figure 1C, whose band is the same quantiles) with the 2.5% and 97.5% empirical
 # quantiles of the jurisdiction correlations
 r_ci <- quantile(cor_by_loc$r, c(0.025, 0.975))
 cat(sprintf("ED vs admissions correlation (same week), %d jurisdictions: mean %.3f (95%% interval %.3f-%.3f)\n",
@@ -81,7 +81,7 @@ for (ds in datasets) {
 }
 
 # =====================================================================================
-# Weeks until a value is stable, per location-week (Figure 1E's rule): one more than the
+# Weeks until a value is stable, per location-week (Figure 1F's rule): one more than the
 # last release that was not yet within 5% of final (or the floor)
 # =====================================================================================
 stab <- revs |>
@@ -99,7 +99,7 @@ for (ds in datasets) {
                 ds, median(w), q[1], q[2], length(w)))
 }
 
-# share of non-national location-weeks that took 4 or more weeks (Figure 1E's "4+")
+# share of non-national location-weeks that took 4 or more weeks (Figure 1F's "4+")
 for (ds in datasets) {
     w <- stab$weeks_to_stable[stab$dataset == ds & stab$location != "US"]
     cat(sprintf("%s location-weeks taking 4+ weeks to stabilize: %.1f%% (%d of %d)\n",
@@ -107,7 +107,7 @@ for (ds in datasets) {
 }
 
 # =====================================================================================
-# Absolute revision size of the first report, as % of the final value (as in Figure 1F):
+# Absolute revision size of the first report, as % of the final value (as in Figure 1E):
 # admissions minus ED, paired by location-week (49 jurisdictions, no national).
 # Mean and 95% empirical quantiles of the paired differences, in percentage points.
 # =====================================================================================
